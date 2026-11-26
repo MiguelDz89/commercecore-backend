@@ -1,152 +1,3 @@
--- CommerceCore · PostgreSQL 15+ · MVP schema 1.0
--- Monolito modular, multiempresa mediante tenant_id.
--- Ejecutar mediante Flyway sobre una base VACÍA. NO incluye CREATE DATABASE.
--- NO activa RLS todavía: hacerlo solo cuando Quarkus propague el contexto
--- de empresa dentro de la misma transacción JDBC y exista un usuario
--- de ejecución diferente del propietario de las tablas.
-
--- 01. EMPRESAS
-CREATE TABLE tenant (
-    tenant_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    slug           VARCHAR(80) NOT NULL UNIQUE,
-    legal_name     VARCHAR(200) NOT NULL,
-    display_name   VARCHAR(160) NOT NULL,
-    currency_code  CHAR(3) NOT NULL DEFAULT 'PEN',
-    status         VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
-                   CHECK (status IN ('ACTIVE', 'SUSPENDED', 'CLOSED')),
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT ck_tenant_slug CHECK (slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$')
-);
-
--- 02. IDENTIDAD GLOBAL: usuarios autenticados por proveedor externo OIDC
-CREATE TABLE user_account (
-    user_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    oidc_issuer    VARCHAR(300) NOT NULL,
-    oidc_subject   VARCHAR(255) NOT NULL,
-    email          VARCHAR(320),
-    display_name   VARCHAR(180),
-    status         VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
-                   CHECK (status IN ('ACTIVE', 'DISABLED')),
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT uq_user_oidc UNIQUE (oidc_issuer, oidc_subject)
-);
-
--- 03. PERTENENCIA DE UN USUARIO A UNA EMPRESA
-CREATE TABLE tenant_membership (
-    membership_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id      UUID NOT NULL REFERENCES tenant(tenant_id),
-    user_id        UUID NOT NULL REFERENCES user_account(user_id),
-    status         VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
-                   CHECK (status IN ('INVITED', 'ACTIVE', 'SUSPENDED')),
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT uq_membership_tenant_user UNIQUE (tenant_id, user_id),
-    CONSTRAINT uq_membership_tenant_id UNIQUE (tenant_id, membership_id)
-);
-CREATE INDEX ix_membership_user ON tenant_membership(user_id, status);
-
--- 04. ROLES, PERMISOS Y ASIGNACIONES POR EMPRESA
-CREATE TABLE app_role (
-    role_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id      UUID NOT NULL REFERENCES tenant(tenant_id),
-    code           VARCHAR(80) NOT NULL,
-    name           VARCHAR(120) NOT NULL,
-    description    TEXT,
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT uq_role_tenant_code UNIQUE (tenant_id, code),
-    CONSTRAINT uq_role_tenant_id UNIQUE (tenant_id, role_id)
-);
-
-CREATE TABLE permission (
-    permission_code VARCHAR(100) PRIMARY KEY,
-    description     VARCHAR(300) NOT NULL
-);
-
-CREATE TABLE role_permission (
-    tenant_id        UUID NOT NULL,
-    role_id          UUID NOT NULL,
-    permission_code  VARCHAR(100) NOT NULL REFERENCES permission(permission_code),
-    PRIMARY KEY (tenant_id, role_id, permission_code),
-    CONSTRAINT fk_role_permission_role FOREIGN KEY (tenant_id, role_id)
-      REFERENCES app_role(tenant_id, role_id) ON DELETE CASCADE
-);
-
-CREATE TABLE membership_role (
-    tenant_id       UUID NOT NULL,
-    membership_id   UUID NOT NULL,
-    role_id         UUID NOT NULL,
-    PRIMARY KEY (tenant_id, membership_id, role_id),
-    CONSTRAINT fk_membership_role_member FOREIGN KEY (tenant_id, membership_id)
-      REFERENCES tenant_membership(tenant_id, membership_id) ON DELETE CASCADE,
-    CONSTRAINT fk_membership_role_role FOREIGN KEY (tenant_id, role_id)
-      REFERENCES app_role(tenant_id, role_id) ON DELETE CASCADE
-);
-
--- 05. CAPACIDADES ACTIVADAS POR EMPRESA (AUTOMOTRIZ, ETC.)
-CREATE TABLE tenant_feature (
-    tenant_id       UUID NOT NULL REFERENCES tenant(tenant_id),
-    feature_code    VARCHAR(80) NOT NULL,
-    enabled         BOOLEAN NOT NULL DEFAULT TRUE,
-    PRIMARY KEY (tenant_id, feature_code)
-);
-
--- 06. CATEGORÍAS
-CREATE TABLE category (
-    category_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id       UUID NOT NULL REFERENCES tenant(tenant_id),
-    parent_category_id UUID,
-    code            VARCHAR(80) NOT NULL,
-    name            VARCHAR(160) NOT NULL,
-    description     TEXT,
-    status          VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
-                    CHECK (status IN ('ACTIVE', 'INACTIVE')),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT uq_category_tenant_code UNIQUE (tenant_id, code),
-    CONSTRAINT uq_category_tenant_id UNIQUE (tenant_id, category_id),
-    CONSTRAINT ck_category_not_own_parent CHECK (parent_category_id IS NULL OR parent_category_id <> category_id),
-    CONSTRAINT fk_category_parent_tenant FOREIGN KEY (tenant_id, parent_category_id)
-      REFERENCES category(tenant_id, category_id)
-);
-CREATE INDEX ix_category_tenant_parent ON category(tenant_id, parent_category_id);
-
--- 07. PRODUCTOS (SIMPLES Y COMPUESTOS) Y METADATOS SEO
-CREATE TABLE product (
-    product_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id        UUID NOT NULL REFERENCES tenant(tenant_id),
-    category_id      UUID NOT NULL,
-    sku              VARCHAR(80) NOT NULL,
-    sku_normalized   VARCHAR(80) GENERATED ALWAYS AS (upper(btrim(sku))) STORED,
-    name             VARCHAR(200) NOT NULL,
-    description      TEXT,
-    structure_type   VARCHAR(20) NOT NULL DEFAULT 'SIMPLE'
-                     CHECK (structure_type IN ('SIMPLE', 'COMPOSITE')),
-    fulfillment_mode VARCHAR(24) NOT NULL DEFAULT 'STANDARD'
-                     CHECK (fulfillment_mode IN ('STANDARD', 'COMPONENT_PICK', 'PREASSEMBLED', 'MAKE_TO_ORDER')),
-    sale_price       NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (sale_price >= 0),
-    currency_code    CHAR(3) NOT NULL DEFAULT 'PEN',
-    status           VARCHAR(20) NOT NULL DEFAULT 'DRAFT'
-                     CHECK (status IN ('DRAFT', 'ACTIVE', 'INACTIVE', 'ARCHIVED')),
-    seo_title        VARCHAR(180),
-    seo_description  VARCHAR(350),
-    slug             VARCHAR(220),
-    version          BIGINT NOT NULL DEFAULT 0,
-    created_by       UUID REFERENCES user_account(user_id),
-    updated_by       UUID REFERENCES user_account(user_id),
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT ck_product_nonblank_sku CHECK (btrim(sku) <> ''),
-    CONSTRAINT ck_product_nonblank_name CHECK (btrim(name) <> ''),
-    CONSTRAINT uq_product_tenant_sku UNIQUE (tenant_id, sku_normalized),
-    CONSTRAINT uq_product_tenant_id UNIQUE (tenant_id, product_id),
-    CONSTRAINT fk_product_category_tenant FOREIGN KEY (tenant_id, category_id)
-      REFERENCES category(tenant_id, category_id)
-);
-CREATE INDEX ix_product_tenant_status_category ON product(tenant_id, status, category_id);
-CREATE INDEX ix_product_tenant_name ON product(tenant_id, name);
-CREATE UNIQUE INDEX uq_product_tenant_slug ON product(tenant_id, lower(slug)) WHERE slug IS NOT NULL;
-
--- 08. ATRIBUTOS CONFIGURABLES (POR EMPRESA Y OPCIONALMENTE CATEGORÍA)
 CREATE TABLE attribute_definition (
     attribute_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id        UUID NOT NULL REFERENCES tenant(tenant_id),
@@ -310,18 +161,36 @@ CREATE TABLE import_job_item (
       REFERENCES import_job(tenant_id, import_job_id) ON DELETE CASCADE
 );
 
--- 13. AUDITORÍA DE NEGOCIO
-CREATE TABLE audit_event (
-    audit_id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id         UUID NOT NULL REFERENCES tenant(tenant_id),
-    actor_user_id     UUID REFERENCES user_account(user_id),
-    entity_type       VARCHAR(100) NOT NULL,
-    entity_id         UUID NOT NULL,
-    action            VARCHAR(100) NOT NULL,
-    before_data       JSONB,
-    after_data        JSONB,
-    correlation_id    VARCHAR(100),
-    occurred_at       TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX ix_audit_tenant_entity ON audit_event(tenant_id, entity_type, entity_id, occurred_at DESC);
-CREATE INDEX ix_audit_tenant_time ON audit_event(tenant_id, occurred_at DESC);
+ALTER TABLE attribute_definition
+    ADD CONSTRAINT ck_attribute_code_nonblank CHECK (btrim(code) <> '');
+ALTER TABLE product_bom_item
+    ADD CONSTRAINT ck_bom_unit_nonblank CHECK (btrim(unit_code) <> '');
+
+-- Fotografías: checksum e identidad de quien realizó la subida.
+-- Los objetos binarios siguen estando exclusivamente en Cloudflare R2.
+ALTER TABLE product_image
+    ADD COLUMN content_sha256 CHAR(64),
+    ADD COLUMN uploaded_by UUID REFERENCES user_account(user_id);
+ALTER TABLE product_image
+    ADD CONSTRAINT ck_product_image_sha256_format
+        CHECK (content_sha256 IS NULL OR content_sha256 ~ '^[0-9a-fA-F]{64}$');
+
+-- Versiones de BOM: trazabilidad opcional del creador.
+ALTER TABLE product_bom
+    ADD COLUMN created_by UUID REFERENCES user_account(user_id);
+
+-- Las importaciones masivas requieren un estado de procesamiento y resultado parcial.
+-- Los nombres originales de constraints vienen de las CHECK inline de V1.
+ALTER TABLE import_job
+    DROP CONSTRAINT import_job_status_check;
+ALTER TABLE import_job
+    ADD CONSTRAINT ck_import_job_status_v2
+        CHECK (status IN ('UPLOADED','VALIDATED','IMPORTING','PARTIAL','COMMITTED','FAILED'));
+
+ALTER TABLE import_job_item
+    DROP CONSTRAINT import_job_item_status_check;
+ALTER TABLE import_job_item
+    ADD CONSTRAINT ck_import_job_item_status_v2
+        CHECK (status IN ('PENDING','VALID','INVALID','APPLIED','FAILED','SKIPPED'));
+ALTER TABLE import_job_item
+    ADD COLUMN applied_at TIMESTAMPTZ;

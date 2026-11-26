@@ -1,3 +1,95 @@
+CREATE TABLE tenant_membership (
+    membership_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id      UUID NOT NULL REFERENCES tenant(tenant_id),
+    user_id        UUID NOT NULL REFERENCES user_account(user_id),
+    status         VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
+                   CHECK (status IN ('INVITED', 'ACTIVE', 'SUSPENDED')),
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_membership_tenant_user UNIQUE (tenant_id, user_id),
+    CONSTRAINT uq_membership_tenant_id UNIQUE (tenant_id, membership_id)
+);
+CREATE INDEX ix_membership_user ON tenant_membership(user_id, status);
+
+-- 04. ROLES, PERMISOS Y ASIGNACIONES POR EMPRESA
+CREATE TABLE app_role (
+    role_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id      UUID NOT NULL REFERENCES tenant(tenant_id),
+    code           VARCHAR(80) NOT NULL,
+    name           VARCHAR(120) NOT NULL,
+    description    TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_role_tenant_code UNIQUE (tenant_id, code),
+    CONSTRAINT uq_role_tenant_id UNIQUE (tenant_id, role_id)
+);
+
+CREATE TABLE permission (
+    permission_code VARCHAR(100) PRIMARY KEY,
+    description     VARCHAR(300) NOT NULL
+);
+
+CREATE TABLE role_permission (
+    tenant_id        UUID NOT NULL,
+    role_id          UUID NOT NULL,
+    permission_code  VARCHAR(100) NOT NULL REFERENCES permission(permission_code),
+    PRIMARY KEY (tenant_id, role_id, permission_code),
+    CONSTRAINT fk_role_permission_role FOREIGN KEY (tenant_id, role_id)
+      REFERENCES app_role(tenant_id, role_id) ON DELETE CASCADE
+);
+
+CREATE TABLE membership_role (
+    tenant_id       UUID NOT NULL,
+    membership_id   UUID NOT NULL,
+    role_id         UUID NOT NULL,
+    PRIMARY KEY (tenant_id, membership_id, role_id),
+    CONSTRAINT fk_membership_role_member FOREIGN KEY (tenant_id, membership_id)
+      REFERENCES tenant_membership(tenant_id, membership_id) ON DELETE CASCADE,
+    CONSTRAINT fk_membership_role_role FOREIGN KEY (tenant_id, role_id)
+      REFERENCES app_role(tenant_id, role_id) ON DELETE CASCADE
+);
+
+ALTER TABLE app_role
+    ADD CONSTRAINT ck_app_role_code_nonblank CHECK (btrim(code) <> '');
+CREATE INDEX ix_membership_tenant_status
+    ON tenant_membership(tenant_id, status);
+
+INSERT INTO permission (permission_code, description) VALUES
+ ('TENANT_READ', 'Consultar empresa y configuración'),
+ ('TENANT_MANAGE', 'Administrar empresa'),
+ ('USER_MANAGE', 'Administrar membresías y roles'),
+ ('PRODUCT_READ', 'Consultar productos'),
+ ('PRODUCT_CREATE', 'Crear productos'),
+ ('PRODUCT_UPDATE', 'Editar productos'),
+ ('PRODUCT_PRICE_UPDATE', 'Modificar precio de venta'),
+ ('PRODUCT_DISABLE', 'Desactivar productos'),
+ ('PRODUCT_IMPORT', 'Importar catálogo'),
+ ('PRODUCT_IMAGE_MANAGE', 'Administrar imágenes de productos'),
+ ('CATEGORY_MANAGE', 'Administrar categorías'),
+ ('PRODUCT_BOM_MANAGE', 'Administrar composiciones y versiones BOM'),
+ ('VEHICLE_COMPATIBILITY_MANAGE', 'Administrar modelos y compatibilidades vehiculares'),
+ ('AUDIT_READ', 'Consultar auditoría de negocio')
+ON CONFLICT (permission_code) DO NOTHING;
+
+INSERT INTO permission (permission_code, description) VALUES
+ ('PRODUCT_PRICE_TIER_READ', 'Consultar precios escalonados'),
+ ('PRODUCT_COST_READ', 'Consultar costes de productos'),
+ ('PRODUCT_COST_UPDATE', 'Modificar costes de productos');
+
+INSERT INTO permission (permission_code, description) VALUES
+    ('PURCHASE_EXCHANGE_RATE_READ', 'Consultar tasas de cambio de compra'),
+    ('PURCHASE_EXCHANGE_RATE_UPDATE', 'Registrar o corregir tasas de cambio de compra');
+
+INSERT INTO permission (permission_code, description)
+VALUES ('PRODUCT_STATUS_UPDATE', 'Cambiar el estado de productos');
+
+INSERT INTO permission (permission_code, description)
+VALUES ('CATALOG_SETTINGS_READ', 'Consultar la configuración empresarial de catálogo'),
+       ('CATALOG_SETTINGS_UPDATE', 'Actualizar los límites empresariales de catálogo');
+
+INSERT INTO permission (permission_code, description)
+VALUES ('PRODUCT_PUBLISH', 'Publicar productos por primera vez'),
+       ('PRODUCT_UNPUBLISH', 'Ocultar productos publicados'),
+       ('PRODUCT_REPUBLISH', 'Republicar productos');
+
 -- PostgreSQL: install only after reviewing existing roles. Flyway runs this file
 -- transactionally; table locks prevent writes between the audit and installation.
 LOCK TABLE app_role, role_permission, permission IN SHARE ROW EXCLUSIVE MODE;
@@ -112,3 +204,27 @@ CREATE CONSTRAINT TRIGGER rbac_role_integrity AFTER INSERT OR UPDATE ON app_role
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rbac_validate_affected_roles();
 CREATE CONSTRAINT TRIGGER rbac_permissions_integrity AFTER INSERT OR UPDATE OR DELETE ON role_permission
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rbac_validate_affected_roles();
+
+GRANT SELECT ON permission TO commercecore_runtime;
+GRANT SELECT, INSERT, UPDATE ON tenant_membership, app_role TO commercecore_runtime;
+GRANT SELECT, INSERT, DELETE ON role_permission, membership_role TO commercecore_runtime;
+
+-- QA-P1-001-D01: lock only the requested accounts in the caller's transaction.
+CREATE FUNCTION public.identity_lock_accounts(p_actor_id UUID, p_administrator_id UUID)
+RETURNS TABLE (user_id UUID)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY
+    SELECT account.user_id
+    FROM public.user_account AS account
+    WHERE account.user_id IN (p_actor_id, p_administrator_id)
+    ORDER BY account.user_id
+    FOR UPDATE OF account;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.identity_lock_accounts(UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.identity_lock_accounts(UUID, UUID) TO commercecore_runtime;
