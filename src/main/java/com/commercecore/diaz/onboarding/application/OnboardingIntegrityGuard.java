@@ -1,6 +1,7 @@
 package com.commercecore.diaz.onboarding.application;
 
 import com.commercecore.diaz.audit.application.OnboardingAuditEvidence;
+import com.commercecore.diaz.catalog.application.CatalogSettingsQuery;
 import com.commercecore.diaz.identity.application.BootstrapEvidence;
 import com.commercecore.diaz.identity.application.CurrentActor;
 import com.commercecore.diaz.identity.application.PlatformAuthorization;
@@ -19,8 +20,10 @@ public class OnboardingIntegrityGuard implements TenantCreationGuard {
     private final TransactionSynchronizationRegistry transactions;
     private final CurrentActor currentActor;
     private final PlatformAuthorization platform;
-    public OnboardingIntegrityGuard(TransactionSynchronizationRegistry transactions, CurrentActor currentActor, PlatformAuthorization platform) {
-        this.transactions=transactions; this.currentActor=currentActor; this.platform=platform;
+    private final CatalogSettingsQuery catalogSettings;
+    public OnboardingIntegrityGuard(TransactionSynchronizationRegistry transactions, CurrentActor currentActor,
+                                    PlatformAuthorization platform, CatalogSettingsQuery catalogSettings) {
+        this.transactions=transactions; this.currentActor=currentActor; this.platform=platform; this.catalogSettings=catalogSettings;
     }
     private static final class State {
         final Map<UUID,ActorId> pending = new ConcurrentHashMap<>();
@@ -56,7 +59,8 @@ public class OnboardingIntegrityGuard implements TenantCreationGuard {
         if (state==null || bootstrap==null || audit==null || transactions.getResource(bootstrap)!=bootstrap
                 || transactions.getResource(audit)!=audit || !bootstrap.tenantId().equals(audit.tenantId())
                 || !bootstrap.actorAccountId().equals(audit.actorAccountId())
-                || !bootstrap.actor().equals(actor()) || !bootstrap.actor().equals(state.pending.get(bootstrap.tenantId()))) {
+                || !bootstrap.actor().equals(actor()) || !bootstrap.actor().equals(state.pending.get(bootstrap.tenantId()))
+                || catalogSettings.findSettings(bootstrap.tenantId()).isEmpty()) {
             throw new SecurityException("Operation denied");
         }
         transactions.putResource(bootstrap,Boolean.FALSE);

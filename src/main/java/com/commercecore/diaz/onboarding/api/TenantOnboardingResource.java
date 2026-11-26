@@ -1,5 +1,6 @@
 package com.commercecore.diaz.onboarding.api;
 
+import com.commercecore.diaz.catalog.application.CatalogBatchLimits;
 import com.commercecore.diaz.onboarding.api.dto.CreateTenantRequest;
 import com.commercecore.diaz.onboarding.api.dto.TenantCreatedResponse;
 import com.commercecore.diaz.onboarding.application.CreateTenantCommand;
@@ -40,10 +41,16 @@ public class TenantOnboardingResource {
     @APIResponse(responseCode="500",description="Error interno",content=@Content(mediaType="application/problem+json",schema=@Schema(implementation=ProblemDetails.class)))
     @APIResponse(responseCode="503",description="Dependencia temporalmente no disponible",content=@Content(mediaType="application/problem+json",schema=@Schema(implementation=ProblemDetails.class)))
     public Response create(@NotNull @Valid CreateTenantRequest request) {
+        var limits = new CatalogBatchLimits(defaultLimit(request.maxBatchStatusChanges()), defaultLimit(request.maxBatchPublish()),
+                defaultLimit(request.maxBatchUnpublish()), defaultLimit(request.maxBatchRepublish()));
         var result=onboarding.create(new CreateTenantCommand(request.slug(),request.legalName(),request.displayName(),
                 request.currencyCode(),request.timeZone(),request.initialAdministratorAccountId(),request.commercialProfiles(),
-                request.fractionalQuantitiesEnabled()));
+                request.fractionalQuantitiesEnabled(), limits));
         return Response.status(Response.Status.CREATED)
                 .entity(new TenantCreatedResponse(result.tenantId(),result.slug(),result.initialMembershipId())).build();
+    }
+
+    private static int defaultLimit(Integer value) {
+        return value == null ? CatalogBatchLimits.DEFAULT_LIMIT : value;
     }
 }

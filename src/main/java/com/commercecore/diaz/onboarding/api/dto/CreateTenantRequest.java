@@ -1,6 +1,7 @@
 package com.commercecore.diaz.onboarding.api.dto;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -19,7 +20,15 @@ public record CreateTenantRequest(
         @NotNull UUID initialAdministratorAccountId,
         @NotNull @Size(max=32) Set<@NotBlank String> commercialProfiles,
         @Schema(description="Habilita cantidades fraccionadas en la empresa desde el alta", defaultValue="false")
-        boolean fractionalQuantitiesEnabled) {
+        boolean fractionalQuantitiesEnabled,
+        @JsonDeserialize(using=PositiveIntegerDeserializer.class) @Schema(minimum="1", defaultValue="100")
+        Integer maxBatchStatusChanges,
+        @JsonDeserialize(using=PositiveIntegerDeserializer.class) @Schema(minimum="1", defaultValue="100")
+        Integer maxBatchPublish,
+        @JsonDeserialize(using=PositiveIntegerDeserializer.class) @Schema(minimum="1", defaultValue="100")
+        Integer maxBatchUnpublish,
+        @JsonDeserialize(using=PositiveIntegerDeserializer.class) @Schema(minimum="1", defaultValue="100")
+        Integer maxBatchRepublish) {
     @JsonAnySetter
     public void rejectUnknown(String name, Object value) { throw new IllegalArgumentException("Unknown request property"); }
 }

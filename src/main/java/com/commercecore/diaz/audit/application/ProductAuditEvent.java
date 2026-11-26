@@ -4,6 +4,9 @@ import java.util.Map;
 import java.util.UUID;
 public record ProductAuditEvent(UUID tenantId,UUID actorAccountId,UUID productId,Action action,Snapshot before,Snapshot after) {
     public enum Action { CREATED, UPDATED }
+    public enum PublicationAction { PUBLISHED, UNPUBLISHED, REPUBLISHED }
+    public record PublicationChange(UUID productId, PublicationAction action, StatusSnapshot before,
+                                    StatusSnapshot after) { }
     public record StatusChange(UUID productId, StatusSnapshot before, StatusSnapshot after) { }
     public record StatusSnapshot(String status, long version, boolean published, boolean everPublished) { }
     public record Snapshot(UUID categoryId,String sku,String name,String description,String status,long version,String baseUnit,

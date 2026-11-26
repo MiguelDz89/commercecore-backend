@@ -22,9 +22,11 @@ public class JdbcIdentityOnboardingStore implements IdentityOnboardingStore {
                 s.setString(1,actor.issuer()); s.setString(2,actor.subject());
                 try(var r=s.executeQuery()) { if(!r.next()) throw denied(); actorId=r.getObject(1,UUID.class); }
             }
-            try (var s=c.prepareStatement("SELECT user_id FROM user_account WHERE user_id IN (?,?) ORDER BY user_id FOR UPDATE")) {
+            try (var s=c.prepareStatement("SELECT user_id FROM public.identity_lock_accounts(?,?)")) {
                 s.setObject(1,actorId); s.setObject(2,target);
-                try(var r=s.executeQuery()) { while(r.next()) { /* acquire in database UUID order */ } }
+                try (var rows = s.executeQuery()) {
+                    while (rows.next()) { /* Drain the result before revalidation on the same JTA connection. */ }
+                }
             }
             verify(c,actor,actorId,target);
             return actorId;

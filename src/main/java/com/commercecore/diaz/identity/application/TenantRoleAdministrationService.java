@@ -1,5 +1,6 @@
 package com.commercecore.diaz.identity.application;
 
+import com.commercecore.diaz.audit.application.AuditOrigin;
 import com.commercecore.diaz.audit.application.TenantAuditEvent;
 import com.commercecore.diaz.audit.application.TenantAuditRecorder;
 import com.commercecore.diaz.identity.application.port.MembershipStore;
@@ -91,7 +92,8 @@ public class TenantRoleAdministrationService implements TenantRoleAdministration
         boolean changed=assign ? roles.assign(tenant,memberId,role.roleId()) : roles.revoke(tenant,memberId,role.roleId());
         if (!changed) throw new MembershipConflictException("Role assignment conflict");
         audit.record(new TenantAuditEvent(tenant,actorId,TenantAuditEvent.EntityType.MEMBERSHIP,memberId,
-                assign ? TenantAuditEvent.Action.ROLE_ASSIGNED : TenantAuditEvent.Action.ROLE_REVOKED,role.roleId(),null));
+                assign ? TenantAuditEvent.Action.ROLE_ASSIGNED : TenantAuditEvent.Action.ROLE_REVOKED,role.roleId(),null,null,null,
+                AuditOrigin.platform(AuditOrigin.Module.IDENTITY)));
     }
     private UUID prepare(UUID tenant, boolean platform, boolean write) {
         Objects.requireNonNull(tenant,"tenantId"); if(write) lock.acquireAll(List.of(tenant));

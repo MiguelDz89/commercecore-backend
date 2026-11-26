@@ -7,4 +7,6 @@ public interface ProductAuditRecorder {
     void record(ProductAuditEvent event);
     void recordStatusChanges(UUID tenant, UUID actor, UUID correlationId, String reason,
                              List<ProductAuditEvent.StatusChange> changes);
+    void recordPublicationChange(UUID tenant, UUID actor, UUID correlationId, String reason,
+                                 ProductAuditEvent.PublicationChange change);
 }

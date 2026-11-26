@@ -31,7 +31,8 @@ public class JdbcTenantPermissionLookup implements TenantPermissionLookup {
             SELECT coalesce(bool_or(code ~ '(^[[:space:]]|[[:space:]]$)'
                     OR (upper(btrim(code))='TENANT_ADMIN' AND (code <> 'TENANT_ADMIN' OR permission_count <> 3 OR admin_count <> 3))
                     OR (upper(btrim(code)) <> 'TENANT_ADMIN' AND forbidden_count > 0)), false) AS invalid_role,
-                   coalesce(bool_or(grants_permission), false) AS permitted
+                   coalesce(bool_or(grants_permission), false) AS permitted,
+                   coalesce(bool_or(code = 'TENANT_ADMIN'), false) AS administrator
             FROM role_state
             """;
     private final DataSource dataSource;
@@ -42,6 +43,15 @@ public class JdbcTenantPermissionLookup implements TenantPermissionLookup {
 
     @Override
     public boolean hasPermission(ActorId actor, UUID tenantId, String permissionCode) {
+        return evaluate(actor, tenantId, permissionCode, false);
+    }
+
+    @Override
+    public boolean hasPermissionAsAdministrator(ActorId actor, UUID tenantId, String permissionCode) {
+        return evaluate(actor, tenantId, permissionCode, true);
+    }
+
+    private boolean evaluate(ActorId actor, UUID tenantId, String permissionCode, boolean administratorRequired) {
         try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement(SQL)) {
             statement.setString(1, actor.issuer());
             statement.setString(2, actor.subject());
@@ -54,7 +64,7 @@ public class JdbcTenantPermissionLookup implements TenantPermissionLookup {
                 if (result.getBoolean(1)) {
                     throw new AuthorizationIntegrityException("Inconsistent roles for authenticated actor and tenant");
                 }
-                return result.getBoolean(2);
+                return result.getBoolean(2) && (!administratorRequired || result.getBoolean(3));
             }
         } catch (SQLException e) {
             throw new AuthorizationEvaluationException("Unable to evaluate tenant authorization", e);

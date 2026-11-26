@@ -1,5 +1,6 @@
 package com.commercecore.diaz.identity.application;
 
+import com.commercecore.diaz.audit.application.AuditOrigin;
 import com.commercecore.diaz.audit.application.TenantAuditEvent;
 import com.commercecore.diaz.audit.application.TenantAuditRecorder;
 import com.commercecore.diaz.identity.application.port.IdentityOnboardingStore;
@@ -81,6 +82,7 @@ public class IdentityOnboardingService implements IdentityOnboarding {
     private void assign(UUID tenant, UUID actor, UUID membership, UUID role) {
         store.assignRole(tenant,membership,role);
         audit.record(new TenantAuditEvent(tenant,actor,TenantAuditEvent.EntityType.MEMBERSHIP,membership,
-                TenantAuditEvent.Action.ROLE_ASSIGNED,role,null));
+                TenantAuditEvent.Action.ROLE_ASSIGNED,role,null,null,null,
+                AuditOrigin.platform(AuditOrigin.Module.ONBOARDING)));
     }
 }
