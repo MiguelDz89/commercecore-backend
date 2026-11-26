@@ -8,7 +8,8 @@ import org.eclipse.microprofile.openapi.annotations.media.Schema;
 public record ProductStatusRequest(
         Target target,
         @Schema(minimum = "0") long version,
-        @Schema(nullable = true, description = "Motivo obligatorio para INACTIVE y ARCHIVED.") String reason) {
+        @Schema(nullable = true, maxLength = 500,
+                description = "Motivo obligatorio para INACTIVE y ARCHIVED. Se recorta antes de validar.") String reason) {
 
     public enum Target { PENDING_RECEIPT, ACTIVE, INACTIVE, ARCHIVED }
 
@@ -16,7 +17,8 @@ public record ProductStatusRequest(
             additionalProperties = Schema.False.class)
     public record Batch(
             Target target,
-            @Schema(nullable = true, description = "Motivo común obligatorio para INACTIVE y ARCHIVED.") String reason,
+            @Schema(nullable = true, maxLength = 500,
+                    description = "Motivo común obligatorio para INACTIVE y ARCHIVED. Se recorta antes de validar.") String reason,
             @Schema(minItems = 1, description = "Cada producto aparece una sola vez.") List<Item> items) { }
 
     @Schema(name = "ProductStatusBatchItem", requiredProperties = {"productId", "version"},

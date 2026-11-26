@@ -19,7 +19,7 @@ import javax.sql.DataSource;
 public class JdbcCategoryStore implements CategoryStore {
     private final DataSource source;
     public JdbcCategoryStore(DataSource source) { this.source=source; }
-    private static final String FIELDS="category_id,tenant_id,parent_category_id,code,name,description,status,created_at,updated_at";
+    private static final String FIELDS="category_id,tenant_id,parent_category_id,code,name,description,status,presentation_order,version,created_at,updated_at";
     @Override public void lockHierarchy(UUID tenant) {
         try(var c=source.getConnection()) {
             try(var s=c.prepareStatement("SHOW transaction_isolation");var r=s.executeQuery()) {
@@ -47,20 +47,42 @@ public class JdbcCategoryStore implements CategoryStore {
         } catch(SQLException e) { throw failure(e); }
     }
     @Override public List<Category> list(UUID tenant,int offset,int limit,String search) {
-        try(var c=source.getConnection();var s=c.prepareStatement("SELECT "+FIELDS+" FROM category WHERE tenant_id=? AND (strpos(lower(name),lower(?))>0 OR strpos(lower(code),lower(?))>0) ORDER BY lower(name),category_id LIMIT ? OFFSET ?")) {
+        try(var c=source.getConnection();var s=c.prepareStatement("SELECT "+FIELDS+" FROM category WHERE tenant_id=? AND status<>'DELETED' AND (strpos(lower(name),lower(?))>0 OR strpos(lower(code),lower(?))>0) ORDER BY lower(name),category_id LIMIT ? OFFSET ?")) {
             s.setObject(1,tenant);s.setString(2,search);s.setString(3,search);s.setInt(4,limit);s.setInt(5,offset);
             var result=new ArrayList<Category>();try(var r=s.executeQuery()) { while(r.next()) result.add(row(r)); } return List.copyOf(result);
         } catch(SQLException e) { throw failure(e); }
     }
-    @Override public boolean createsCycle(UUID tenant,UUID id,UUID parent) {
+    @Override public boolean fitsHierarchy(UUID tenant,UUID id,UUID parent) {
         try(var c=source.getConnection();var s=c.prepareStatement("""
-                WITH RECURSIVE ancestors(id) AS (
-                  SELECT CAST(? AS uuid) UNION
-                  SELECT c.parent_category_id FROM category c JOIN ancestors a ON c.category_id=a.id
-                  WHERE c.tenant_id=? AND c.parent_category_id IS NOT NULL
-                ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)
+                WITH RECURSIVE input AS (SELECT CAST(? AS uuid) AS tenant, CAST(? AS uuid) AS id, CAST(? AS uuid) AS parent),
+                ancestors(id,depth) AS (
+                  SELECT parent,1 FROM input WHERE parent IS NOT NULL
+                  UNION ALL
+                  SELECT c.parent_category_id,a.depth+1 FROM ancestors a JOIN category c ON c.category_id=a.id
+                  CROSS JOIN input i WHERE c.tenant_id=i.tenant AND c.parent_category_id IS NOT NULL AND a.depth<4
+                ),
+                descendants(id,depth) AS (
+                  SELECT id,1 FROM input
+                  UNION ALL
+                  SELECT c.category_id,d.depth+1 FROM descendants d JOIN category c ON c.parent_category_id=d.id
+                  CROSS JOIN input i WHERE c.tenant_id=i.tenant AND d.depth<4
+                )
+                SELECT NOT EXISTS(SELECT 1 FROM ancestors a CROSS JOIN input i WHERE a.id=i.id)
+                  AND COALESCE((SELECT max(depth) FROM ancestors),0)+(SELECT max(depth) FROM descendants)<=3
                 """)) {
-            s.setObject(1,parent);s.setObject(2,tenant);s.setObject(3,id);try(var r=s.executeQuery()){r.next();return r.getBoolean(1);}
+            s.setObject(1,tenant);s.setObject(2,id);s.setObject(3,parent);
+            try(var r=s.executeQuery()){r.next();return r.getBoolean(1);}
+        } catch(SQLException e) { throw failure(e); }
+    }
+    @Override public boolean hasLiveDependencies(UUID tenant,UUID id) {
+        try(var c=source.getConnection();var s=c.prepareStatement("""
+                SELECT EXISTS(SELECT 1 FROM category WHERE tenant_id=? AND parent_category_id=? AND status<>'DELETED')
+                    OR EXISTS(SELECT 1 FROM product p WHERE p.tenant_id=? AND p.status<>'ARCHIVED'
+                          AND (p.category_id=? OR EXISTS(SELECT 1 FROM product_secondary_category sc
+                               WHERE sc.tenant_id=p.tenant_id AND sc.product_id=p.product_id AND sc.category_id=?)))
+                """)) {
+            s.setObject(1,tenant);s.setObject(2,id);s.setObject(3,tenant);s.setObject(4,id);s.setObject(5,id);
+            try(var r=s.executeQuery()){r.next();return r.getBoolean(1);}
         } catch(SQLException e) { throw failure(e); }
     }
     @Override public boolean hasActiveChildren(UUID tenant,UUID id) {
@@ -68,22 +90,26 @@ public class JdbcCategoryStore implements CategoryStore {
             s.setObject(1,tenant);s.setObject(2,id);try(var r=s.executeQuery()){r.next();return r.getBoolean(1);}
         } catch(SQLException e) { throw failure(e); }
     }
-    @Override public Category insert(UUID tenant,String code,String name,String description,UUID parent) {
-        try(var c=source.getConnection();var s=c.prepareStatement("INSERT INTO category(tenant_id,code,name,description,parent_category_id,status) VALUES (?,?,?,?,?,'ACTIVE') ON CONFLICT (tenant_id,code) DO NOTHING RETURNING "+FIELDS)) {
-            s.setObject(1,tenant);s.setString(2,code);s.setString(3,name);s.setString(4,description);s.setObject(5,parent);
+    @Override public Category insert(UUID tenant,String code,String name,String description,UUID parent,Integer order) {
+        try(var c=source.getConnection();var s=c.prepareStatement("INSERT INTO category(tenant_id,code,name,description,parent_category_id,status,presentation_order) VALUES (?,?,btrim(?, chr(32)||chr(9)||chr(10)||chr(11)||chr(12)||chr(13)),?,?,'ACTIVE',?) ON CONFLICT (tenant_id,code) DO NOTHING RETURNING "+FIELDS)) {
+            s.setObject(1,tenant);s.setString(2,code);s.setString(3,name);s.setString(4,description);s.setObject(5,parent);s.setObject(6,order);
             try(var r=s.executeQuery()){if(!r.next()) throw new CategoryConflictException("Category code already exists");return row(r);}
         } catch(SQLException e) { throw failure(e); }
     }
     @Override public Category save(Category category) {
-        try(var c=source.getConnection();var s=c.prepareStatement("UPDATE category SET name=?,description=?,parent_category_id=?,status=?,updated_at=clock_timestamp() WHERE tenant_id=? AND category_id=? RETURNING "+FIELDS)) {
+        try(var c=source.getConnection();var s=c.prepareStatement("UPDATE category SET name=btrim(?, chr(32)||chr(9)||chr(10)||chr(11)||chr(12)||chr(13)),description=?,parent_category_id=?,status=?,presentation_order=?,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=? AND category_id=? AND version=? AND status<>'DELETED' RETURNING "+FIELDS)) {
             s.setString(1,category.name());s.setString(2,category.description());s.setObject(3,category.parentId());s.setString(4,category.status().name());
-            s.setObject(5,category.tenantId());s.setObject(6,category.id());try(var r=s.executeQuery()){if(!r.next())throw new SecurityException("Category unavailable");return row(r);}
+            s.setObject(5,category.presentationOrder());s.setObject(6,category.tenantId());s.setObject(7,category.id());s.setLong(8,category.version());try(var r=s.executeQuery()){if(!r.next())throw new CategoryConflictException("Stale category version");return row(r);}
         } catch(SQLException e) { throw failure(e); }
     }
     private static Category row(ResultSet r) throws SQLException {
         return new Category(r.getObject("category_id",UUID.class),r.getObject("tenant_id",UUID.class),r.getObject("parent_category_id",UUID.class),
                 r.getString("code"),r.getString("name"),r.getString("description"),Category.Status.valueOf(r.getString("status")),
-                r.getObject("created_at",OffsetDateTime.class).toInstant(),r.getObject("updated_at",OffsetDateTime.class).toInstant());
+                r.getObject("created_at",OffsetDateTime.class).toInstant(),r.getObject("updated_at",OffsetDateTime.class).toInstant(),
+                r.getObject("presentation_order",Integer.class),r.getLong("version"));
     }
-    private static IllegalStateException failure(SQLException e) { return new IllegalStateException("Category persistence failed",e); }
+    private static RuntimeException failure(SQLException e) {
+        if("23505".equals(e.getSQLState())) return new CategoryConflictException("Category name already exists",e);
+        return new IllegalStateException("Category persistence failed",e);
+    }
 }

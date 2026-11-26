@@ -16,4 +16,5 @@ public interface ProductStore {
     List<Product> findSelected(UUID tenant, List<UUID> productIds);
     List<VariantReference> findUnarchivedVariants(UUID tenant, List<UUID> parentIds);
     void changeStatus(UUID tenant, UUID actor, Product.Status target, List<Product> selected);
+    boolean changePublication(Product expected, UUID actor, boolean published);
 }

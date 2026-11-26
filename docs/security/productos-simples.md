@@ -2,7 +2,7 @@
 
 Los endpoints autenticados se encuentran bajo `/api/v1/tenants/{tenantId}/products`:
 `POST` crea un producto `SIMPLE` en `DRAFT`; `GET` lista o consulta por ID;
-y `PATCH /{productId}` modifica nombre, descripción o categoría.
+y `PATCH /{productId}` modifica nombre, descripción o clasificación.
 La creación requiere `PRODUCT_CREATE`, la lectura `PRODUCT_READ` y la
 modificación `PRODUCT_UPDATE`. El Superadministrador no recibe permisos
 empresariales implícitos. Cada caso de uso comprueba la cuenta, membresía,
@@ -16,13 +16,18 @@ conflictos. El SKU no se puede modificar. El DTO no acepta ni expone precio:
 representa un precio comercial confirmado. La moneda también conserva el
 predeterminado existente hasta que se diseñe el incremento de precios.
 
-PATCH exige `version` entera no negativa y al menos uno de `name`,
-`description` o `categoryId`. Omitir un campo conserva su valor; `null` solo
+PATCH exige `version` entera no negativa y al menos un campo modificable.
+Los campos de clasificación son `categoryId` y `secondaryCategoryIds`.
+Omitir un campo conserva su valor. En este conjunto de campos, `null` solo
 elimina la descripción. El UPDATE exige la versión anterior y la incrementa;
 una versión obsoleta o un producto `ARCHIVED` produce 409. No hay eliminación,
 activación, publicación, variantes ni cambios de precio en este incremento.
 
-La categoría es obligatoria, activa y del mismo tenant al crear o cambiarla.
+La categoría principal es obligatoria. La lista opcional `secondaryCategoryIds`
+admite cero o más UUID diferentes entre sí y de la principal. En PATCH puede
+vaciarse con `[]`. Las nuevas asociaciones requieren categorías activas del
+mismo tenant. Las asociaciones existentes a categorías inactivas se preservan.
+Los snapshots de auditoría incluyen la clasificación secundaria.
 Las escrituras de producto adquieren el mismo advisory lock transaccional por
 tenant que las categorías, antes de autorización, estado y comprobación de
 categoría, y lo mantienen hasta confirmar la auditoría. Así se serializan

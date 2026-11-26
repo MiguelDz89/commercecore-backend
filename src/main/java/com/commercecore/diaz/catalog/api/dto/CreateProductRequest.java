@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 import org.eclipse.microprofile.openapi.annotations.media.Schema;
 public record CreateProductRequest(@NotNull UUID categoryId,
@@ -14,6 +15,6 @@ public record CreateProductRequest(@NotNull UUID categoryId,
                                    @jakarta.validation.constraints.Pattern(regexp="[A-Z][A-Z0-9_]{0,31}") String baseUnit,
                                    boolean fractionalQuantitiesEnabled,Product.Type type,UUID parentId,
                                    @Schema(description="Mapa de códigos y valores textuales de la variante",additionalProperties=String.class)
-                                   Map<String,JsonNode> attributes) {
+                                   Map<String,JsonNode> attributes, List<@NotNull UUID> secondaryCategoryIds) {
     @JsonAnySetter public void rejectUnknown(String name,Object value){throw new IllegalArgumentException("Unknown property");}
 }

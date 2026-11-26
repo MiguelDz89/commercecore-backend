@@ -55,7 +55,7 @@ class P1CentralAuditHttpTest {
         String operator = token(KeycloakRealmResource.MEMBER);
         UUID actor = provision(operator);
         UUID tenant = tenant();
-        membership(tenant, actor, true, List.of("CATEGORY_MANAGE", "PRODUCT_CREATE", "PRODUCT_UPDATE",
+        membership(tenant, actor, true, List.of("CATEGORY_CREATE", "CATEGORY_UPDATE", "PRODUCT_CREATE", "PRODUCT_UPDATE",
                 "PRODUCT_PRICE_UPDATE", "PRODUCT_PRICE_TIER_READ", "PRODUCT_COST_UPDATE", "PRODUCT_COST_READ",
                 "CATALOG_SETTINGS_UPDATE", "PURCHASE_EXCHANGE_RATE_UPDATE"));
 
@@ -76,13 +76,13 @@ class P1CentralAuditHttpTest {
                 .body(Map.of("code", "CAT", "name", "Categoría", "description", "Ficha pública"))
                 .post(path(tenant) + "/categories").then().statusCode(201).extract().path("categoryId"));
         var added = event(category, "CATEGORY_CREATED");
-        assertContext(added, tenant, actor, "catalog", "TENANT_PERMISSION", "CATEGORY_MANAGE");
+        assertContext(added, tenant, actor, "catalog", "TENANT_PERMISSION", "CATEGORY_CREATE");
         assertEquals("127.0.0.1", added.ip());
         assertFalse(added.time().toInstant().isBefore(before.minusMillis(1)));
         assertFalse(added.time().toInstant().isAfter(Instant.now()));
         assertNotEquals("client-chosen", added.correlation().toString());
         assertEquals("Categoría", added.after().path("name").asText());
-        auth(operator).body(Map.of("name", "Nueva categoría")).patch(path(tenant) + "/categories/" + category)
+        auth(operator).body(Map.of("version", 0, "name", "Nueva categoría")).patch(path(tenant) + "/categories/" + category)
                 .then().statusCode(200);
         assertEquals("Categoría", event(category, "CATEGORY_UPDATED").before().path("name").asText());
 

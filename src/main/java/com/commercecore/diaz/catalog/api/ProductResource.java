@@ -5,9 +5,12 @@ import com.commercecore.diaz.catalog.application.CreateProduct;
 import com.commercecore.diaz.catalog.application.ProductAdministration;
 import com.commercecore.diaz.catalog.application.ProductPatch;
 import com.commercecore.diaz.catalog.application.ProductStatusChange;
+import com.commercecore.diaz.catalog.application.ProductPublicationChange;
 import com.commercecore.diaz.catalog.domain.Product;
 import com.commercecore.diaz.platform.http.error.ProblemDetails;
+import com.commercecore.diaz.platform.http.error.ProductBatchLimitProblem;
 import com.commercecore.diaz.platform.http.error.ProductStatusConflictProblem;
+import com.commercecore.diaz.platform.http.error.ProductPublicationConflictProblem;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -58,7 +61,7 @@ public class ProductResource {
         if (body.attributes()!=null) body.attributes().forEach((key,value)->attributes.put(key,attribute(value)));
         var command=new CreateProduct(body.categoryId(),body.sku(),body.name(),body.description(),
                 body.baseUnit()==null?Product.DEFAULT_BASE_UNIT:body.baseUnit(),body.fractionalQuantitiesEnabled(),
-                body.type()==null?Product.Type.SIMPLE:body.type(),body.parentId(),attributes);
+                body.type()==null?Product.Type.SIMPLE:body.type(),body.parentId(),attributes,body.secondaryCategoryIds());
         return Response.status(201).entity(ProductResponse.from(products.create(id(tenant),command))).build();
     }
     @GET @Operation(summary="Buscar productos o variantes; PRODUCT_READ")
@@ -82,15 +85,26 @@ public class ProductResource {
     @APIResponse(responseCode="200",description="Producto actualizado",content=@Content(schema=@Schema(implementation=ProductResponse.class)))
     public ProductResponse update(@PathParam("tenantId") String tenant,@PathParam("productId") String product,JsonNode body){
         if(body==null || !body.isObject())throw new IllegalArgumentException("Invalid request");
-        var allowed=Set.of("version","name","description","categoryId","baseUnit","fractionalQuantitiesEnabled","attributes");body.fieldNames().forEachRemaining(f->{if(!allowed.contains(f))throw new IllegalArgumentException("Unknown field");});
+        var allowed=Set.of("version","name","description","categoryId","baseUnit","fractionalQuantitiesEnabled","attributes","secondaryCategoryIds");body.fieldNames().forEachRemaining(f->{if(!allowed.contains(f))throw new IllegalArgumentException("Unknown field");});
         JsonNode v=body.get("version");if(v==null || !v.isIntegralNumber() || !v.canConvertToLong() || v.longValue()<0)throw new IllegalArgumentException("Invalid version");
         String name=text(body,"name",false),description=text(body,"description",true),category=text(body,"categoryId",false);
         JsonNode fractional=body.get("fractionalQuantitiesEnabled");
         if(fractional!=null && !fractional.isBoolean())throw new IllegalArgumentException("Invalid fractional quantity setting");
         return ProductResponse.from(products.update(id(tenant),id(product),new ProductPatch(v.longValue(),body.has("name"),name,
                 body.has("description"),description,body.has("categoryId"),category==null?null:id(category),
-                text(body,"baseUnit",false),fractional==null?null:fractional.booleanValue(),attributes(body.get("attributes")))));
+                text(body,"baseUnit",false),fractional==null?null:fractional.booleanValue(),attributes(body.get("attributes")),secondaryCategories(body.get("secondaryCategoryIds")))));
     }
+    private static List<UUID> secondaryCategories(JsonNode value) {
+        if(value==null) return null;
+        if(!value.isArray()) throw new IllegalArgumentException("Invalid secondary categories");
+        var categories=new java.util.ArrayList<UUID>();
+        for(JsonNode element:value) {
+            if(!element.isTextual()) throw new IllegalArgumentException("Invalid secondary category");
+            categories.add(id(element.textValue()));
+        }
+        return categories;
+    }
+
     @PATCH
     @Path("/{productId}/status")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -108,7 +122,7 @@ public class ProductResource {
         JsonNode body = statusRequest(json, Set.of("target", "version", "reason"));
         var item = new ProductStatusChange.Item(statusId(product), statusVersion(body));
         var change = new ProductStatusChange(statusTarget(body), text(body, "reason", true), List.of(item));
-        return new ProductStatusChangeResponse(products.changeStatus(statusId(tenant), change));
+        return new ProductStatusChangeResponse(products.changeSingleStatus(statusId(tenant), change));
     }
 
     @POST
@@ -122,6 +136,9 @@ public class ProductResource {
     @APIResponse(responseCode = "409", description = "Conflicto de estado, versión o concurrencia del lote",
             content = @Content(mediaType = "application/problem+json",
                     schema = @Schema(anyOf = {ProblemDetails.class, ProductStatusConflictProblem.class})))
+    @APIResponse(responseCode = "422", description = "El lote supera el límite vigente de cambios de estado",
+            content = @Content(mediaType = "application/problem+json",
+                    schema = @Schema(implementation = ProductBatchLimitProblem.class)))
     public ProductStatusChangeResponse changeStatuses(
             @Parameter(schema = @Schema(format = "uuid", type = SchemaType.STRING)) @PathParam("tenantId") String tenant,
             String json) {
@@ -136,6 +153,48 @@ public class ProductResource {
         }
         var change = new ProductStatusChange(statusTarget(body), text(body, "reason", true), items);
         return new ProductStatusChangeResponse(products.changeStatus(statusId(tenant), change));
+    }
+
+    @PATCH
+    @Path("/{productId}/publication")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Cambiar publicación de un producto", description = "PUBLISH requiere PRODUCT_PUBLISH, UNPUBLISH requiere PRODUCT_UNPUBLISH y REPUBLISH requiere PRODUCT_REPUBLISH. Ejemplo: {\"action\":\"PUBLISH\",\"version\":0}.")
+    @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ProductPublicationRequest.class)))
+    @APIResponse(responseCode = "200", description = "Publicación actualizada", content = @Content(schema = @Schema(implementation = ProductStatusChangeResponse.class)))
+    @APIResponse(responseCode = "409", description = "Conflictos de publicación", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProductPublicationConflictProblem.class)))
+    public ProductStatusChangeResponse changePublication(@Parameter(schema = @Schema(format = "uuid", type = SchemaType.STRING)) @PathParam("tenantId") String tenant,
+            @Parameter(schema = @Schema(format = "uuid", type = SchemaType.STRING)) @PathParam("productId") String product, String json) {
+        JsonNode body = statusRequest(json, Set.of("action", "version", "reason"));
+        var item = new ProductPublicationChange.Item(statusId(product), statusVersion(body));
+        var change = new ProductPublicationChange(publicationAction(body), text(body, "reason", true), List.of(item));
+        return new ProductStatusChangeResponse(products.changePublication(statusId(tenant), change));
+    }
+
+    @POST
+    @Path("/publication-changes")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Cambiar publicación de un lote", description = "Requiere el permiso específico PRODUCT_PUBLISH, PRODUCT_UNPUBLISH o PRODUCT_REPUBLISH. Ejemplo: {\"action\":\"PUBLISH\",\"items\":[{\"productId\":\"00000000-0000-0000-0000-000000000001\",\"version\":0}]}.")
+    @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ProductPublicationRequest.Batch.class)))
+    @APIResponse(responseCode = "200", description = "Lote actualizado", content = @Content(schema = @Schema(implementation = ProductStatusChangeResponse.class)))
+    @APIResponse(responseCode = "409", description = "Conflictos de publicación", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProductPublicationConflictProblem.class)))
+    @APIResponse(responseCode = "422", description = "Límite del lote excedido", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProductBatchLimitProblem.class)))
+    public ProductStatusChangeResponse changePublications(@Parameter(schema = @Schema(format = "uuid", type = SchemaType.STRING)) @PathParam("tenantId") String tenant, String json) {
+        JsonNode body = statusRequest(json, Set.of("action", "items", "reason"));
+        JsonNode nodes = body.path("items");
+        if (!nodes.isArray()) throw new IllegalArgumentException("Invalid product list");
+        var items = new ArrayList<ProductPublicationChange.Item>();
+        for (JsonNode node : nodes) {
+            requireFields(node, Set.of("productId", "version"));
+            items.add(new ProductPublicationChange.Item(statusId(text(node, "productId", false)), statusVersion(node)));
+        }
+        var change = new ProductPublicationChange(publicationAction(body), text(body, "reason", true), items);
+        return new ProductStatusChangeResponse(products.changePublications(statusId(tenant), change));
+    }
+
+    private static ProductPublicationChange.Action publicationAction(JsonNode body) {
+        String action = text(body, "action", false);
+        if (action == null) throw new IllegalArgumentException("An action is required");
+        return ProductPublicationChange.Action.valueOf(action);
     }
 
     private JsonNode statusRequest(String json, Set<String> allowed) {

@@ -51,15 +51,20 @@ public class ExchangeRateAdministration {
 
     @Transactional
     public void put(UUID tenant, String from, LocalDate date, BigDecimal amount) {
+        authorizeUpdate(tenant);
         locks.lockHierarchy(tenant);
-        authorize(tenant,"PURCHASE_EXCHANGE_RATE_UPDATE");
-        UUID actor=accounts.currentAccountId().orElseThrow(ExchangeRateAdministration::denied);
+        UUID actor=authorizeUpdate(tenant);
         String to=validatePair(tenant,from);
         CommercialMoney.validateRate(amount);
         var before=rates.onOrBefore(tenant,from,to,date)
                 .filter(rate -> rate.date().equals(date)).map(rate -> snapshot(from,to,rate)).orElse(null);
         var entry=rates.put(tenant,from,to,date,amount,actor);
         audit.exchangeRate(tenant,actor,entry.id(),before,snapshot(from,to,entry));
+    }
+
+    private UUID authorizeUpdate(UUID tenant) {
+        authorize(tenant,"PURCHASE_EXCHANGE_RATE_UPDATE");
+        return accounts.currentAccountId().orElseThrow(ExchangeRateAdministration::denied);
     }
 
     private void authorize(UUID tenant,String permission) {

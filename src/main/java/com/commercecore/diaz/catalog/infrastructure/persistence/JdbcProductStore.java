@@ -26,6 +26,11 @@ import javax.sql.DataSource;
 @ApplicationScoped @Transactional(Transactional.TxType.MANDATORY)
 public class JdbcProductStore implements ProductStore {
     private static final String FIELDS="product_id,tenant_id,category_id,sku,name,description,status,version,created_at,updated_at,base_unit,fractional_quantities_enabled,structure_type,parent_id,variant_attributes,published,ever_published";
+    private static final String READ_FIELDS=FIELDS+"""
+            ,ARRAY(SELECT sc.category_id FROM product_secondary_category sc
+                   WHERE sc.tenant_id=product.tenant_id AND sc.product_id=product.product_id)
+              AS secondary_category_ids
+            """;
     private final DataSource source;
     private final ObjectMapper mapper;
 
@@ -52,19 +57,23 @@ public class JdbcProductStore implements ProductStore {
             s.setString(11,currency);
             s.setObject(12,command.parentId());
             s.setString(13,writeAttributes(command.attributes()));
+            Product inserted;
             try(var r=s.executeQuery()){
                 if(!r.next())throw new ProductConflictException("SKU or attribute combination already exists");
-                return row(r);
+                inserted=row(r);
             }
+            if(!command.secondaryCategoryIds().isEmpty())
+                saveSecondaryCategories(c,inserted.withSecondaryCategories(command.secondaryCategoryIds()));
+            return inserted.withSecondaryCategories(command.secondaryCategoryIds());
         }catch(SQLException e){throw failure(e);}
     }
     @Override public Optional<Product> find(UUID tenant,UUID id){
-        try(var c=source.getConnection();var s=c.prepareStatement("SELECT "+FIELDS+" FROM product WHERE tenant_id=? AND product_id=?")){
-            s.setObject(1,tenant);s.setObject(2,id);try(var r=s.executeQuery()){return r.next()?Optional.of(row(r)):Optional.empty();}
+        try(var c=source.getConnection();var s=c.prepareStatement("SELECT "+READ_FIELDS+" FROM product WHERE tenant_id=? AND product_id=?")){
+            s.setObject(1,tenant);s.setObject(2,id);try(var r=s.executeQuery()){return r.next()?Optional.of(classifiedRow(r)):Optional.empty();}
         }catch(SQLException e){throw failure(e);}
     }
     @Override public List<Product> list(UUID tenant,int offset,int limit,String sku,String name,UUID category,Product.Status status,Product.Type type,UUID parent){
-        String sql="SELECT "+FIELDS+"""
+        String sql="SELECT "+READ_FIELDS+"""
                  FROM product WHERE tenant_id=?
                     AND strpos(coalesce(sku_normalized,''),upper(btrim(?)))>0
                     AND strpos(lower(name),lower(?))>0
@@ -79,7 +88,7 @@ public class JdbcProductStore implements ProductStore {
             String state=status==null?null:status.name();s.setString(6,state);s.setString(7,state);
             String structure=type==null?null:type.name();s.setString(8,structure);s.setString(9,structure);
             s.setObject(10,parent);s.setObject(11,parent);s.setInt(12,limit);s.setInt(13,offset);
-            var result=new ArrayList<Product>();try(var r=s.executeQuery()){while(r.next())result.add(row(r));}return List.copyOf(result);
+            var result=new ArrayList<Product>();try(var r=s.executeQuery()){while(r.next())result.add(classifiedRow(r));}return List.copyOf(result);
         }catch(SQLException e){throw failure(e);}
     }
     @Override public Optional<Product> update(Product p,long expectedVersion,UUID actor){
@@ -92,10 +101,47 @@ public class JdbcProductStore implements ProductStore {
             s.setString(1,p.name());s.setString(2,p.description());s.setObject(3,p.categoryId());s.setString(4,p.baseUnit());
             s.setBoolean(5,p.fractionalQuantitiesEnabled());s.setString(6,writeAttributes(p.attributes()));s.setObject(7,actor);
             s.setObject(8,p.tenantId());s.setObject(9,p.id());s.setLong(10,expectedVersion);
-            try(var r=s.executeQuery()){return r.next()?Optional.of(row(r)):Optional.empty();}
+            Product updated;
+            try(var r=s.executeQuery()){
+                if(!r.next()) return Optional.empty();
+                updated=row(r).withSecondaryCategories(p.secondaryCategoryIds());
+            }
+            if(p.type()!=Product.Type.VARIANT) saveSecondaryCategories(c,updated);
+            return Optional.of(updated);
         }catch(SQLException e){
             if ("23505".equals(e.getSQLState())) throw new ProductConflictException("Attribute combination already exists");
             throw failure(e);
+        }
+    }
+
+    private Product classifiedRow(ResultSet result) throws SQLException {
+        java.sql.Array categoryIds=result.getArray("secondary_category_ids");
+        try {
+            return row(result).withSecondaryCategories(List.of((UUID[])categoryIds.getArray()));
+        } finally {
+            categoryIds.free();
+        }
+    }
+
+    private static void saveSecondaryCategories(java.sql.Connection connection,Product product) throws SQLException {
+        java.sql.Array ids=connection.createArrayOf("uuid",product.secondaryCategoryIds().toArray(UUID[]::new));
+        try(var remove=connection.prepareStatement("""
+                DELETE FROM product_secondary_category WHERE tenant_id=? AND product_id=? AND NOT (category_id=ANY(?))
+                """);var add=connection.prepareStatement("""
+                INSERT INTO product_secondary_category (tenant_id,product_id,category_id)
+                SELECT ?,?,category_id FROM unnest(CAST(? AS uuid[])) AS selected(category_id)
+                ON CONFLICT DO NOTHING
+                """)) {
+            remove.setObject(1,product.tenantId());
+            remove.setObject(2,product.id());
+            remove.setArray(3,ids);
+            remove.executeUpdate();
+            add.setObject(1,product.tenantId());
+            add.setObject(2,product.id());
+            add.setArray(3,ids);
+            add.executeUpdate();
+        } finally {
+            ids.free();
         }
     }
 
@@ -104,11 +150,11 @@ public class JdbcProductStore implements ProductStore {
         var products = new ArrayList<Product>();
         try (var connection = source.getConnection();
                 var statement = connection.prepareStatement(
-                        "SELECT " + FIELDS + " FROM product WHERE tenant_id=? AND product_id=ANY(?)")) {
+                        "SELECT " + READ_FIELDS + " FROM product WHERE tenant_id=? AND product_id=ANY(?)")) {
             statement.setObject(1, tenant);
             statement.setArray(2, connection.createArrayOf("uuid", productIds.toArray(UUID[]::new)));
             try (var result = statement.executeQuery()) {
-                while (result.next()) products.add(row(result));
+                while (result.next()) products.add(classifiedRow(result));
             }
             return products;
         } catch (SQLException error) {
@@ -168,6 +214,31 @@ public class JdbcProductStore implements ProductStore {
             }
             if (!conflicts.isEmpty()) throw new ProductStatusConflictException(conflicts);
         } catch (SQLException error) {
+            throw failure(error);
+        }
+    }
+
+    @Override
+    public boolean changePublication(Product expected, UUID actor, boolean published) {
+        try (var connection = source.getConnection();
+                var statement = connection.prepareStatement("""
+                        UPDATE product SET published=?, ever_published=(ever_published OR ?), version=version+1,
+                                           updated_by=?, updated_at=clock_timestamp()
+                        WHERE tenant_id=? AND product_id=? AND version=? AND status='ACTIVE'
+                          AND published=? AND ever_published=?
+                        """)) {
+            statement.setBoolean(1, published);
+            statement.setBoolean(2, published);
+            statement.setObject(3, actor);
+            statement.setObject(4, expected.tenantId());
+            statement.setObject(5, expected.id());
+            statement.setLong(6, expected.version());
+            statement.setBoolean(7, expected.published());
+            statement.setBoolean(8, expected.everPublished());
+            return statement.executeUpdate() == 1;
+        } catch (SQLException error) {
+            String state = error.getSQLState();
+            if ("55P03".equals(state) || "40P01".equals(state) || "40001".equals(state)) return false;
             throw failure(error);
         }
     }

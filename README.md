@@ -6,47 +6,40 @@ El proyecto usa Java 21 y Quarkus 3. Incluye REST con Jackson, Panache,
 validación, el controlador JDBC de PostgreSQL, Flyway, OpenAPI, Health y OIDC.
 Las pruebas disponen de Quarkus Test, REST Assured y Quarkus Test Security.
 
-Para ejecutar en producción, proporciona las siguientes variables de entorno
-mediante el entorno de despliegue, sin guardar contraseñas en el repositorio:
+Inyecta las siguientes variables en el entorno del proceso. Obtén las
+credenciales de un gestor de secretos o de una sesión local autorizada.
 
 | Variable | Valor |
 | --- | --- |
 | `DB_JDBC_URL` | URL JDBC de PostgreSQL, por ejemplo `jdbc:postgresql://servidor:5432/commercecore?sslmode=verify-full` |
-| `DB_USERNAME` | Usuario de la base de datos |
-| `DB_PASSWORD` | Contraseña de la base de datos |
+| `DB_PASSWORD` | Contraseña de `commercecore_runtime` |
+| `DB_MIGRATOR_PASSWORD` | Contraseña de `commercecore_migrator` para el paso previo |
+| `DB_BOOTSTRAP_USERNAME`, `DB_BOOTSTRAP_PASSWORD` | Administrador autorizado para el aprovisionamiento inicial |
 | `QUARKUS_OIDC_AUTH_SERVER_URL` | URL del proveedor OIDC |
 | `QUARKUS_OIDC_CLIENT_ID` | Identificador del cliente OIDC, cuando lo requiera el proveedor |
 | `QUARKUS_OIDC_CREDENTIALS_SECRET` | Secreto del cliente, cuando lo requiera el proveedor |
 
-OIDC está incluido, pero los endpoints existentes no tienen reglas de acceso;
-estas deben definirse junto con los usuarios y roles de la aplicación. En
-desarrollo y pruebas se pueden usar los Dev Services de Quarkus si Docker está
-disponible, o configurar servicios externos mediante las mismas variables.
+Los endpoints protegidos requieren identidad y autorizaciones OIDC. Mantén la
+configuración del cliente OIDC correspondiente al entorno.
 
 Para conexiones remotas, configura el certificado raíz confiable del servidor
 en el entorno PostgreSQL JDBC y usa verificación TLS apropiada.
 
-Flyway ejecuta las migraciones al iniciar en desarrollo y pruebas. En producción
-valida las migraciones al iniciar sin ejecutarlas; aplica las migraciones como
-paso separado del despliegue. Flyway tiene deshabilitada la operación `clean` y
-Hibernate no modifica el esquema.
-Las migraciones SQL versionadas deben ubicarse en
-`src/main/resources/db/migration`, por ejemplo `V1__crear_tablas.sql`. Todavía
-no hay migraciones ni tablas de negocio: se crearán al definir el modelo. La
-entidad y el endpoint de ejemplo generados por Quarkus no son un módulo de negocio.
+La línea base activa V1–V6 está en `src/main/resources/db/migration`. Las
+migraciones incrementales empiezan en V7. V1–V13 históricos se conservan en
+`src/test/resources/db/p1-history` para reproducción independiente. Aplica
+la nueva línea base inicialmente en una base vacía. La serie activa reutiliza
+números de versión con checksums distintos de la serie histórica.
 
 OpenAPI está disponible en `/q/openapi`; Swagger UI está disponible por defecto
 en desarrollo y pruebas en `/q/swagger-ui`. Los checks están en `/q/health`,
 `/q/health/live` y `/q/health/ready`.
 
-Las pruebas de `@QuarkusTest` usan el perfil `test` y se ejecutan con
-`mvnw.cmd clean test` en Windows o `./mvnw clean test` en Unix. Para incluir
-las pruebas de la aplicación empaquetada (`@QuarkusIntegrationTest`), ejecuta
-`mvnw.cmd clean verify "-DskipITs=false"` en Windows o
-`./mvnw clean verify -DskipITs=false` en Unix. Failsafe también usa el perfil
-`test` para la aplicación empaquetada, sin cambiar el perfil de producción.
-Estas pruebas requieren Docker: Dev Services proporciona PostgreSQL temporal
-aislado, donde Flyway aplica las migraciones, y Keycloak para OIDC.
+Ejecuta Surefire y Failsafe con Java 21 y Docker local mediante
+`mvnw.cmd clean verify "-DskipITs=false" "-Dquarkus.datasource.devservices.enabled=false"`
+en Windows o el equivalente con `./mvnw` en Unix. El parámetro de Dev Services
+de PostgreSQL se fija durante la compilación del JAR de prueba. Los fixtures
+provisionan PostgreSQL y Keycloak temporales y aplican Flyway fuera de Quarkus.
 
 El módulo Media
 incorporará AWS SDK for Java v2 (`software.amazon.awssdk:s3`, que incluye el
@@ -57,54 +50,34 @@ This project uses Quarkus, the Supersonic Subatomic Java Framework.
 
 If you want to learn more about Quarkus, please visit its website: <https://quarkus.io/>.
 
-## Running the application in dev mode
+## Arranque coordinado del JAR
 
-You can run your application in dev mode that enables live coding using:
+Construye con Java 21 mediante `mvnw.cmd -DskipTests package` (o
+`./mvnw -DskipTests package` en Unix). Conserva la carpeta completa
+`target/quarkus-app`.
 
-```shell script
-./mvnw quarkus:dev
+```powershell
+# Una vez, sobre una base vacía aprobada.
+pwsh -File scripts/database-start.ps1 -Mode provision
+# En cada arranque, con las credenciales de migrador y runtime disponibles.
+pwsh -File scripts/database-start.ps1 -Mode start
 ```
 
-> **_NOTE:_**  Quarkus now ships with a Dev UI, which is available in dev mode only at <http://localhost:8080/q/dev/>.
+`provision` crea los tres roles técnicos en una transacción. Requiere un
+administrador autorizado y roles aún inexistentes en el clúster. El owner es
+NOLOGIN y el migrador lo asume mediante `SET ROLE`. Si los roles ya existen,
+verifica ownership y ACL según el catálogo antes de usar `start`.
 
-## Packaging and running the application
+`start` aplica y valida las migraciones empaquetadas con
+`commercecore_migrator`. Si Flyway falla, devuelve un código distinto de cero
+antes de iniciar Quarkus. El JAR usa `commercecore_runtime`, con migrate y
+validate Flyway al arranque desactivados. El proceso del JAR recibe sus
+credenciales de runtime. Usa el mismo comando en CI/CD y conserva el bundle
+validado como unidad. `-PackageDir` permite indicar otra ubicación del bundle.
 
-The application can be packaged using:
-
-```shell script
-./mvnw package
-```
-
-It produces the `quarkus-run.jar` file in the `target/quarkus-app/` directory.
-Be aware that it’s not an _über-jar_ as the dependencies are copied into the `target/quarkus-app/lib/` directory.
-
-The application is now runnable using `java -jar target/quarkus-app/quarkus-run.jar`.
-
-If you want to build an _über-jar_, execute the following command:
-
-```shell script
-./mvnw package -Dquarkus.package.jar.type=uber-jar
-```
-
-The application, packaged as an _über-jar_, is now runnable using `java -jar target/*-runner.jar`.
-
-## Creating a native executable
-
-You can create a native executable using:
-
-```shell script
-./mvnw package -Dnative
-```
-
-Or, if you don't have GraalVM installed, you can run the native executable build in a container using:
-
-```shell script
-./mvnw package -Dnative -Dquarkus.native.container-build=true
-```
-
-You can then execute your native executable with: `./target/commercecore-backend-1.0.0-SNAPSHOT-runner`
-
-If you want to learn more about building native executables, please consult <https://quarkus.io/guides/maven-tooling>.
+Para bases persistentes preexistentes, el corte y el traslado de datos requieren
+autorización independiente, respaldo y restauración ensayados. Consulta el
+[manifiesto y procedimiento de promoción](docs/refinamiento/CommerceCore_Flyway_Candidata_SHA256.md).
 
 ## Related Guides
 

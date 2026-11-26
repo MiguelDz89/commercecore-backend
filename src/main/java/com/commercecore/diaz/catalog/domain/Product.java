@@ -1,11 +1,13 @@
 package com.commercecore.diaz.catalog.domain;
 import java.time.Instant;
 import java.util.Map;
+import java.util.List;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.UUID;
 public record Product(UUID id,UUID tenantId,UUID categoryId,String sku,String name,String description,Status status,
                       long version,Instant createdAt,Instant updatedAt,String baseUnit,boolean fractionalQuantitiesEnabled,
-                      Type type,UUID parentId,Map<String,String> attributes,boolean published,boolean everPublished) {
+                      Type type,UUID parentId,Map<String,String> attributes,boolean published,boolean everPublished,List<UUID> secondaryCategoryIds) {
     public static final String DEFAULT_BASE_UNIT = "UNIT";
     private static final java.util.regex.Pattern BASE_UNIT = java.util.regex.Pattern.compile("[A-Z][A-Z0-9_]{0,31}");
     private static final java.util.regex.Pattern ATTRIBUTE_CODE = java.util.regex.Pattern.compile("[a-z][a-z0-9_-]{0,79}");
@@ -27,6 +29,7 @@ public record Product(UUID id,UUID tenantId,UUID categoryId,String sku,String na
     public Product {
         Objects.requireNonNull(id);Objects.requireNonNull(tenantId);Objects.requireNonNull(categoryId);Objects.requireNonNull(status);
         Objects.requireNonNull(createdAt);Objects.requireNonNull(updatedAt);
+        secondaryCategoryIds=secondaryCategories(type,categoryId,secondaryCategoryIds);
         requireSku(type,sku);
         requireName(name);
         attributes=variantAttributes(type,parentId,attributes);
@@ -35,6 +38,26 @@ public record Product(UUID id,UUID tenantId,UUID categoryId,String sku,String na
             throw new IllegalArgumentException("Invalid publication state");
         if(version<0) throw new IllegalArgumentException("Invalid version");
     }
+    public Product(UUID id,UUID tenantId,UUID categoryId,String sku,String name,String description,Status status,
+                   long version,Instant createdAt,Instant updatedAt,String baseUnit,boolean fractionalQuantitiesEnabled,
+                   Type type,UUID parentId,Map<String,String> attributes,boolean published,boolean everPublished) {
+        this(id,tenantId,categoryId,sku,name,description,status,version,createdAt,updatedAt,baseUnit,
+                fractionalQuantitiesEnabled,type,parentId,attributes,published,everPublished,List.of());
+    }
+
+    public Product withSecondaryCategories(List<UUID> categories) {
+        return new Product(id,tenantId,categoryId,sku,name,description,status,version,createdAt,updatedAt,baseUnit,
+                fractionalQuantitiesEnabled,type,parentId,attributes,published,everPublished,categories);
+    }
+
+    public static List<UUID> secondaryCategories(Type type,UUID primary,List<UUID> secondary) {
+        if(secondary==null || secondary.isEmpty()) return List.of();
+        if(type==Type.VARIANT || secondary.stream().anyMatch(id -> id==null || id.equals(primary))
+                || new HashSet<>(secondary).size()!=secondary.size())
+            throw new IllegalArgumentException("Invalid secondary categories");
+        return secondary.stream().sorted().toList();
+    }
+
     public static void requireBaseUnit(String unit) {
         if(unit==null || !BASE_UNIT.matcher(unit).matches())
             throw new IllegalArgumentException("Invalid base unit");

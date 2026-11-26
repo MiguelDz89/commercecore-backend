@@ -758,6 +758,11 @@ class OidcPlatformAuthorizationTest {
         assertTrue(document.path("paths").path(categories).has("post"));
         assertTrue(document.path("paths").path(categories+"/{categoryId}").has("get"));
         assertTrue(document.path("paths").path(categories+"/{categoryId}").has("patch"));
+        assertTrue(document.path("paths").path(categories+"/{categoryId}").has("delete"));
+        var categorySchemas=document.path("components").path("schemas");
+        assertTrue(categorySchemas.path("CategoryResponse").path("properties").has("version"));
+        assertTrue(categorySchemas.path("CategoryResponse").path("properties").has("presentationOrder"));
+        assertTrue(categorySchemas.path("ProductResponse").path("properties").has("secondaryCategoryIds"));
         assertTrue(document.path("paths").path(categories+"/{categoryId}/deactivation").has("post"));
         assertTrue(document.path("paths").path(categories+"/{categoryId}/reactivation").has("post"));
         String products="/api/v1/tenants/{tenantId}/products";
@@ -1896,6 +1901,7 @@ class OidcPlatformAuthorizationTest {
             grant.setObject(1, tenant);
             assertEquals(1, grant.executeUpdate());
         }
+        grantCategory(tenant.toString(),"CATALOG_MANAGER","CATEGORY_CREATE");
         String tenantPath = "/api/v1/tenants/" + tenant;
         String category = given().auth().oauth2(admin).contentType("application/json")
                 .body(java.util.Map.of("code", "CAT", "name", "Categoría"))
@@ -1943,6 +1949,7 @@ class OidcPlatformAuthorizationTest {
                 assertEquals(1,statement.executeUpdate());
             }
             String base="/api/v1/tenants/"+tenant;
+            grantCategory(tenant.toString(),"CATALOG_MANAGER","CATEGORY_CREATE");
             String category=given().auth().oauth2(admin).contentType("application/json")
                     .body(java.util.Map.of("code","QUANTITY","name","Cantidad"))
                     .post(base+"/categories").then().statusCode(201).extract().path("categoryId");
@@ -1998,6 +2005,7 @@ class OidcPlatformAuthorizationTest {
         UUID tenant=UUID.fromString(given().auth().oauth2(token).contentType("application/json").body(setup)
                 .post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId"));
         String base="/api/v1/tenants/"+tenant;
+        grantCategory(tenant.toString(),"CATALOG_MANAGER","CATEGORY_CREATE");
         String category=given().auth().oauth2(token).contentType("application/json")
                 .body(java.util.Map.of("code","MONEDA","name","Moneda"))
                 .post(base+"/categories").then().statusCode(201).extract().path("categoryId");
@@ -2486,6 +2494,10 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2("invalid").get(base).then().statusCode(401).contentType("application/problem+json");
         given().auth().oauth2(reader).get(base).then().statusCode(404);
         given().auth().oauth2(admin).get(otherBase).then().statusCode(404);
+        given().auth().oauth2(reader).get(otherBase).then().statusCode(404);
+        given().auth().oauth2(admin).get(base).then().statusCode(404);
+        grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_READ","CATEGORY_CREATE","CATEGORY_UPDATE","CATEGORY_DELETE");
+        grantCategory(other,"CATALOG_VIEWER","CATEGORY_READ");
         given().auth().oauth2(reader).get(otherBase).then().statusCode(200);
         given().auth().oauth2(reader).contentType("application/json").body(java.util.Map.of("code","NO","name","No"))
                 .post(otherBase).then().statusCode(404);
@@ -2499,31 +2511,31 @@ class OidcPlatformAuthorizationTest {
                 .post(base).then().statusCode(201).extract().path("categoryId");
         given().auth().oauth2(admin).queryParam("search","hij").queryParam("limit",1).get(base).then().statusCode(200).body("items.size()",is(1));
         given().auth().oauth2(admin).get(base+"/"+child).then().statusCode(200).body("parentCategoryId",is(root));
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("name","Hija editada","description","detalle"))
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"name","Hija editada","description","detalle"))
                 .patch(base+"/"+child).then().statusCode(200).body("name",is("Hija editada"));
         given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","NEW"))
                 .patch(base+"/"+child).then().statusCode(400);
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("parentCategoryId",root))
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"parentCategoryId",root))
                 .patch(base+"/"+root).then().statusCode(409);
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("parentCategoryId",child))
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"parentCategoryId",child))
                 .patch(base+"/"+root).then().statusCode(409);
-        given().auth().oauth2(admin).post(base+"/"+root+"/deactivation").then().statusCode(409);
-        given().auth().oauth2(admin).post(base+"/"+child+"/deactivation").then().statusCode(200).body("status",is("INACTIVE"));
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0)).post(base+"/"+root+"/deactivation").then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",1)).post(base+"/"+child+"/deactivation").then().statusCode(200).body("status",is("INACTIVE"));
         given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","D","name","No","parentCategoryId",child))
                 .post(base).then().statusCode(409);
-        given().auth().oauth2(admin).post(base+"/"+child+"/reactivation").then().statusCode(200).body("status",is("ACTIVE"));
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",2)).post(base+"/"+child+"/reactivation").then().statusCode(200).body("status",is("ACTIVE"));
         UUID foreign=UUID.randomUUID();
         try(var c=fixtures.open();var q=c.prepareStatement("INSERT INTO category(category_id,tenant_id,code,name) VALUES (?,?,?,?)")) {
             q.setObject(1,foreign);q.setObject(2,UUID.fromString(other));q.setString(3,"FOREIGN");q.setString(4,"Foreign");q.executeUpdate();
         }
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("parentCategoryId",foreign.toString()))
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"parentCategoryId",foreign.toString()))
                 .patch(base+"/"+root).then().statusCode(404);
         var latch=new java.util.concurrent.CountDownLatch(1); var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             java.util.concurrent.Callable<Integer> first=() -> { latch.await();return given().auth().oauth2(admin).contentType("application/json")
-                    .body(java.util.Map.of("parentCategoryId",otherRoot)).patch(base+"/"+root).statusCode(); };
+                    .body(java.util.Map.of("version",0,"parentCategoryId",otherRoot)).patch(base+"/"+root).statusCode(); };
             java.util.concurrent.Callable<Integer> secondMove=() -> { latch.await();return given().auth().oauth2(admin).contentType("application/json")
-                    .body(java.util.Map.of("parentCategoryId",root)).patch(base+"/"+otherRoot).statusCode(); };
+                    .body(java.util.Map.of("version",0,"parentCategoryId",root)).patch(base+"/"+otherRoot).statusCode(); };
             var one=pool.submit(first);var two=pool.submit(secondMove);latch.countDown();
             assertEquals(java.util.Set.of(200,409),java.util.Set.of(one.get(),two.get()));
         } finally {pool.shutdownNow();}
@@ -2533,7 +2545,7 @@ class OidcPlatformAuthorizationTest {
                 st.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id='"+tenant+"' AND NEW.entity_type='CATEGORY' THEN RAISE EXCEPTION 'audit unavailable'; END IF; RETURN NEW; END $$");
                 st.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION "+function+"()");
             }
-            var failure=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("name","No persistir"))
+            var failure=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",3,"name","No persistir"))
                     .patch(base+"/"+child); failure.then().statusCode(500);
             assertFalse(failure.asString().contains("audit unavailable"));
             given().auth().oauth2(admin).get(base+"/"+child).then().statusCode(200).body("name",is("Hija editada"));
@@ -2553,6 +2565,7 @@ class OidcPlatformAuthorizationTest {
                 "currencyCode","PEN","timeZone","UTC","initialAdministratorAccountId",account.toString(),"commercialProfiles",java.util.List.of("CATALOG_MANAGER"));
         String tenant=given().auth().oauth2(admin).contentType("application/json").body(body)
                 .post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId");
+        grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_CREATE","CATEGORY_UPDATE");
         String base="/api/v1/tenants/"+tenant+"/categories";
         String parent=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","P","name","Padre"))
                 .post(base).then().statusCode(201).extract().path("categoryId");
@@ -2560,32 +2573,165 @@ class OidcPlatformAuthorizationTest {
                 .post(base).then().statusCode(201).extract().path("categoryId");
         String other=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","O","name","Otra"))
                 .post(base).then().statusCode(201).extract().path("categoryId");
-        given().auth().oauth2(admin).post(base+"/"+parent+"/deactivation").then().statusCode(409);
-        given().auth().oauth2(admin).post(base+"/"+child+"/deactivation").then().statusCode(200);
-        given().auth().oauth2(admin).post(base+"/"+child+"/reactivation").then().statusCode(200).body("status",is("ACTIVE"));
-        given().auth().oauth2(admin).post(base+"/"+child+"/deactivation").then().statusCode(200);
-        given().auth().oauth2(admin).post(base+"/"+parent+"/deactivation").then().statusCode(200);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0)).post(base+"/"+parent+"/deactivation").then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0)).post(base+"/"+child+"/deactivation").then().statusCode(200);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",1)).post(base+"/"+child+"/reactivation").then().statusCode(200).body("status",is("ACTIVE"));
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",2)).post(base+"/"+child+"/deactivation").then().statusCode(200);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0)).post(base+"/"+parent+"/deactivation").then().statusCode(200);
         UUID tenantId=UUID.fromString(tenant),childId=UUID.fromString(child),otherId=UUID.fromString(other);
         int auditBefore=sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_type='CATEGORY'",tenantId);
         var childBefore=categoryUpdatedAt(tenantId,childId); var otherBefore=categoryUpdatedAt(tenantId,otherId);
-        given().auth().oauth2(admin).post(base+"/"+child+"/reactivation").then().statusCode(409);
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("parentCategoryId",parent))
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",3)).post(base+"/"+child+"/reactivation").then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"parentCategoryId",parent))
                 .patch(base+"/"+other).then().statusCode(409);
         assertEquals(auditBefore,sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_type='CATEGORY'",tenantId));
         assertEquals(childBefore,categoryUpdatedAt(tenantId,childId)); assertEquals(otherBefore,categoryUpdatedAt(tenantId,otherId));
         assertEquals(1,sqlCount("SELECT count(*) FROM category WHERE tenant_id=? AND category_id=? AND status='INACTIVE'",tenantId,childId));
         assertEquals(1,sqlCount("SELECT count(*) FROM category WHERE tenant_id=? AND category_id=? AND status='ACTIVE' AND parent_category_id IS NULL",tenantId,otherId));
-        given().auth().oauth2(admin).post(base+"/"+parent+"/reactivation").then().statusCode(200).body("status",is("ACTIVE"));
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",1)).post(base+"/"+parent+"/reactivation").then().statusCode(200).body("status",is("ACTIVE"));
         int beforeRace=sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_type='CATEGORY'",tenantId);
         var latch=new java.util.concurrent.CountDownLatch(1);var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
-            java.util.concurrent.Callable<Integer> deactivate=() -> {latch.await();return given().auth().oauth2(admin).post(base+"/"+parent+"/deactivation").statusCode();};
-            java.util.concurrent.Callable<Integer> reactivate=() -> {latch.await();return given().auth().oauth2(admin).post(base+"/"+child+"/reactivation").statusCode();};
+            java.util.concurrent.Callable<Integer> deactivate=() -> {latch.await();return given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",2)).post(base+"/"+parent+"/deactivation").statusCode();};
+            java.util.concurrent.Callable<Integer> reactivate=() -> {latch.await();return given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",3)).post(base+"/"+child+"/reactivation").statusCode();};
             var one=pool.submit(deactivate);var two=pool.submit(reactivate);latch.countDown();
             assertEquals(java.util.Set.of(200,409),java.util.Set.of(one.get(),two.get()));
         } finally { pool.shutdownNow(); }
         assertEquals(beforeRace+1,sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_type='CATEGORY'",tenantId));
         assertEquals(0,sqlCount("SELECT count(*) FROM category c JOIN category p ON p.tenant_id=c.tenant_id AND p.category_id=c.parent_category_id WHERE c.tenant_id=? AND c.category_id=? AND c.status='ACTIVE' AND p.status='INACTIVE'",tenantId,childId));
+    }
+
+    @Test
+    void categoryClassificationAndLogicalDeletion() throws Exception {
+        String admin=token(KeycloakRealmResource.ADMIN,"commercecore-api");
+        var fixture=statusFixture(admin);
+        String tenant=fixture.tenant().toString();
+        String base="/api/v1/tenants/"+tenant+"/categories";
+        grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_UPDATE","CATEGORY_READ");
+        String parent=fixture.category();
+        String secondary=given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","SECONDARY","name","  Clasificación  ","parentCategoryId",parent,"presentationOrder",3))
+                .post(base).then().statusCode(201).body("name",is("Clasificación")).body("presentationOrder",is(3))
+                .body("version",is(0)).extract().path("categoryId");
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","DUP","name","CLASIFICACIÓN","parentCategoryId",parent))
+                .post(base).then().statusCode(409);
+        String leaf=given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","LEAF","name","Clasificacion","parentCategoryId",secondary))
+                .post(base).then().statusCode(201).extract().path("categoryId");
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","FOUR","name","Nivel 4","parentCategoryId",leaf))
+                .post(base).then().statusCode(409);
+        String root=given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","ROOT2","name","Raíz adicional"))
+                .post(base).then().statusCode(201).extract().path("categoryId");
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("version",0,"parentCategoryId",root))
+                .patch(base+"/"+parent).then().statusCode(409);
+
+        var product=java.util.Map.of("categoryId",parent,"sku","CLASSIFIED","name","Producto",
+                "secondaryCategoryIds",java.util.List.of(secondary));
+        String productId=given().auth().oauth2(admin).contentType("application/json").body(product)
+                .post(fixture.products()).then().statusCode(201).body("secondaryCategoryIds[0]",is(secondary))
+                .extract().path("productId");
+        String productPath=fixture.products()+"/"+productId;
+        given().auth().oauth2(admin).get(productPath).then().statusCode(200).body("secondaryCategoryIds[0]",is(secondary));
+        given().auth().oauth2(admin).queryParam("version",0).delete(base+"/"+leaf).then().statusCode(404);
+        grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_DELETE");
+        given().auth().oauth2(admin).queryParam("version",0).delete(base+"/"+secondary).then().statusCode(409);
+        given().auth().oauth2(admin).queryParam("version",0).delete(base+"/"+leaf).then().statusCode(204);
+        given().auth().oauth2(admin).get(base+"/"+leaf).then().statusCode(404);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","LEAF","name","Otro","parentCategoryId",secondary))
+                .post(base).then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","LEAF2","name","CLASIFICACION","parentCategoryId",secondary))
+                .post(base).then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0))
+                .post(base+"/"+secondary+"/deactivation").then().statusCode(200);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"name","Obsoleto"))
+                .patch(base+"/"+secondary).then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"name","Editado"))
+                .patch(productPath).then().statusCode(200).body("secondaryCategoryIds[0]",is(secondary));
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("categoryId",parent,"sku","NEW","name","Nuevo","secondaryCategoryIds",java.util.List.of(secondary)))
+                .post(fixture.products()).then().statusCode(409);
+        for (var invalid : java.util.List.of(java.util.List.of(parent),java.util.List.of(secondary,secondary))) {
+            given().auth().oauth2(admin).contentType("application/json")
+                    .body(java.util.Map.of("version",1,"secondaryCategoryIds",invalid))
+                    .patch(productPath).then().statusCode(400);
+        }
+        given().auth().oauth2(admin).queryParam("version",1).delete(base+"/"+secondary).then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("version",1,"secondaryCategoryIds",java.util.List.of()))
+                .patch(productPath).then().statusCode(200).body("secondaryCategoryIds.size()",is(0));
+        given().auth().oauth2(admin).queryParam("version",1).delete(base+"/"+secondary).then().statusCode(204);
+        String archiveCategory=given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","ARCHIVE","name","Histórica"))
+                .post(base).then().statusCode(201).extract().path("categoryId");
+        String archived=given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("categoryId",archiveCategory,"sku","OLD","name","Archivado"))
+                .post(fixture.products()).then().statusCode(201).extract().path("productId");
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("target","ARCHIVED","version",0,"reason","Fin de uso"))
+                .patch(fixture.products()+"/"+archived+"/status").then().statusCode(200);
+        given().auth().oauth2(admin).queryParam("version",0).delete(base+"/"+archiveCategory).then().statusCode(204);
+        given().auth().oauth2(admin).get(fixture.products()+"/"+archived).then().statusCode(200)
+                .body("categoryId",is(archiveCategory));
+        assertEquals(1,sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action='CATEGORY_DELETED'",
+                fixture.tenant(),UUID.fromString(secondary)));
+    }
+
+    @Test
+    void categoryDeletionSerializesWithNewProductClassification() throws Exception {
+        String admin=token(KeycloakRealmResource.ADMIN,"commercecore-api");
+        var fixture=statusFixture(admin);
+        String tenant=fixture.tenant().toString();
+        String categories="/api/v1/tenants/"+tenant+"/categories";
+        grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_DELETE");
+        String secondary=given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("code","RACE","name","Secundaria concurrente"))
+                .post(categories).then().statusCode(201).extract().path("categoryId");
+        var start=new java.util.concurrent.CountDownLatch(1);
+        var workers=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var delete=workers.submit(() -> {
+                start.await();
+                return given().auth().oauth2(admin).queryParam("version",0).delete(categories+"/"+secondary).statusCode();
+            });
+            var associate=workers.submit(() -> {
+                start.await();
+                return given().auth().oauth2(admin).contentType("application/json")
+                        .body(java.util.Map.of("categoryId",fixture.category(),"sku","RACE","name","Producto",
+                                "secondaryCategoryIds",java.util.List.of(secondary)))
+                        .post(fixture.products()).statusCode();
+            });
+            start.countDown();
+            int deleted=delete.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            int associated=associate.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue((deleted==204 && associated==409) || (deleted==409 && associated==201),
+                    "Unexpected deletion "+deleted+" and association "+associated);
+            assertEquals(0,sqlCount("""
+                    SELECT count(*) FROM product_secondary_category sc JOIN category c USING (tenant_id,category_id)
+                    WHERE sc.tenant_id=? AND c.category_id=? AND c.status='DELETED'
+                    """,fixture.tenant(),UUID.fromString(secondary)));
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    private void grantCategory(String tenant,String role,String... permissions) throws Exception {
+        try(var c=fixtures.open();var s=c.prepareStatement("""
+                INSERT INTO role_permission(tenant_id,role_id,permission_code)
+                SELECT tenant_id,role_id,? FROM app_role WHERE tenant_id=? AND code=?
+                """)) {
+            for(String permission:permissions) {
+                s.setString(1,permission);
+                s.setObject(2,UUID.fromString(tenant));
+                s.setString(3,role);
+                assertEquals(1,s.executeUpdate());
+            }
+        }
     }
 
     private java.time.OffsetDateTime categoryUpdatedAt(UUID tenant,UUID category) throws Exception {
@@ -2605,11 +2751,13 @@ class OidcPlatformAuthorizationTest {
         String tenant=given().auth().oauth2(admin).contentType("application/json").body(setup).post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId");
         var setup2=new java.util.HashMap<>(setup);setup2.put("slug","products-other-"+UUID.randomUUID());
         String tenant2=given().auth().oauth2(admin).contentType("application/json").body(setup2).post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId");
+        grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_CREATE","CATEGORY_UPDATE");
+        grantCategory(tenant2,"CATALOG_MANAGER","CATEGORY_CREATE");
         String categories="/api/v1/tenants/"+tenant+"/categories",categories2="/api/v1/tenants/"+tenant2+"/categories";
         String category=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","A","name","Activa")).post(categories).then().statusCode(201).extract().path("categoryId");
         String inactive=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","I","name","Inactiva")).post(categories).then().statusCode(201).extract().path("categoryId");
         String foreign=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","F","name","Ajena")).post(categories2).then().statusCode(201).extract().path("categoryId");
-        given().auth().oauth2(admin).post(categories+"/"+inactive+"/deactivation").then().statusCode(200);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0)).post(categories+"/"+inactive+"/deactivation").then().statusCode(200);
         String base="/api/v1/tenants/"+tenant+"/products",base2="/api/v1/tenants/"+tenant2+"/products";
         given().get(base).then().statusCode(401);given().auth().oauth2("invalid").get(base).then().statusCode(401);
         given().auth().oauth2(outsider).get(base).then().statusCode(404);
@@ -2686,7 +2834,11 @@ class OidcPlatformAuthorizationTest {
         try {
             java.util.concurrent.Callable<Integer> make=() -> {gate.await();return given().auth().oauth2(admin).contentType("application/json")
                     .body(java.util.Map.of("categoryId",raceCategory,"sku","RACE-SKU","name","Carrera")).post(base).statusCode();};
-            java.util.concurrent.Callable<Integer> disable=() -> {gate.await();return given().auth().oauth2(admin).post(categories+"/"+raceCategory+"/deactivation").statusCode();};
+            java.util.concurrent.Callable<Integer> disable=() -> {
+                gate.await();
+                return given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0))
+                        .post(categories+"/"+raceCategory+"/deactivation").statusCode();
+            };
             var productResult=concurrent.submit(make);var categoryResult=concurrent.submit(disable);gate.countDown();
             int result=productResult.get();assertTrue(result==201 || result==409);assertEquals(200,categoryResult.get());
             assertEquals(result==201?1:0,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND sku_normalized='RACE-SKU'",tenantId));
@@ -2720,6 +2872,8 @@ class OidcPlatformAuthorizationTest {
             statement.setObject(1,tenantId);
             assertEquals(3,statement.executeUpdate());
         }
+        grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_CREATE");
+        grantCategory(otherTenant,"CATALOG_MANAGER","CATEGORY_CREATE");
         String base="/api/v1/tenants/"+tenant, otherBase="/api/v1/tenants/"+otherTenant;
         String category=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","H","name","Helmets"))
                 .post(base+"/categories").then().statusCode(201).extract().path("categoryId");
@@ -2799,6 +2953,7 @@ class OidcPlatformAuthorizationTest {
             s.setObject(1,UUID.fromString(tenant));s.executeUpdate();
         }
         String base="/api/v1/tenants/"+tenant;
+        grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_CREATE");
         String category=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","P","name","Precios")).post(base+"/categories").then().statusCode(201).extract().path("categoryId");
         String product=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"sku","PRICES","name","Producto")).post(base+"/products").then().statusCode(201).extract().path("productId");
         String path=base+"/products/"+product+"/prices";

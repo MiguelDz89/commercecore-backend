@@ -25,7 +25,13 @@ public record ProductStatusChange(Product.Status target, String reason, List<Ite
         for (Item item : items) {
             if (!ids.add(item.productId())) throw new IllegalArgumentException("Duplicate product");
         }
-        if (requiresReason(target) && (reason == null || reason.isBlank()))
+        if (reason != null) {
+            reason = reason.strip();
+            if (reason.codePointCount(0, reason.length()) > 500 || reason.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException("Invalid reason");
+            }
+        }
+        if (requiresReason(target) && (reason == null || reason.isEmpty()))
             throw new IllegalArgumentException("A reason is required for this transition");
     }
 

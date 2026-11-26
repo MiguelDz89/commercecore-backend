@@ -212,6 +212,20 @@ QA-P1-002, OBS-020–025, HU-002 y HU-019 se trazan a la ejecución de 210 casos
 
 PROM-D01–D06 se registran en ADR-019. D2 y QA-P1-002 se trazan al histórico V1–V13 preservado, V1–V6 activa y arranque coordinado. `DatabaseStartup` aplica y valida como migrador y separa la ejecución runtime. Equivalencia, permisos efectivos, bloqueo ante historial incompatible y JAR con onboarding/Audit se acreditaron en Java 21 con 210/210 en el corte. La transición persistente sigue pendiente. QA-P1-003/004, G/H/I y P2–P5 conservan sus alcances. HU-007 es la siguiente prioridad con autorización independiente. [Promoción y evidencia](../refinamiento/plan-ejecucion.md#evidencia-de-la-promoción).
 
-### CODEX-IMPL-EP03-001 — DoR pendiente
+### CODEX-IMPL-EP03-001 — Preflight y aprobación del DoR
 
 HU-007 01–04 y EP02-002 definición 07 se contrastaron con V3/V4, los contratos Catalog y Audit y la cobertura previa de categorías. Se registraron los puntos de decisión sobre unicidad y presentación, secundarias de variantes, referencias de atributos y transición RBAC. HU-007 05 conserva su dependencia de G. V7, implementación y QA pendientes de resolver el DoR. [Matriz y alcance](../refinamiento/plan-ejecucion.md#codex-impl-ep03-001--preflight-de-hu-007).
+
+**26/11/2026.** CAT-D01–D06 aprobadas expresamente. CAT-D01/D02 se trazan a unicidad, ciclo, orden y versión. CAT-D03/D04 a asociaciones, dependencias y baja lógica. CAT-D05 a RBAC y CAT-D06 a la migración V7 y preservación del legado. [Decisiones y alcance](../refinamiento/CommerceCore_Acta_Refinamiento_EP03_001.md#hu-007--categorías-definiciones-0105).
+
+### HU-007 · Implementación administrativa
+
+| Definición | Evidencia de implementación | Criterio verificable |
+| --- | --- | --- |
+| 01 | CategoryAdministrationService y JdbcCategoryStore | Máximo tres niveles, ciclos rechazados y reubicación bajo el bloqueo de Catalog. |
+| 02 | V7, CategoryResource y JdbcCategoryStore | Código exacto, unicidad de nombres por padre, orden opcional y CAS de versión. |
+| 03 | ProductAdministrationService, JdbcProductStore y claves compuestas de V7 | Clasificación principal y secundaria independiente de CATEGORY_*. Aislamiento y conservación de vínculos inactivos. |
+| 04 | CategoryAdministrationService y JdbcCategoryAuditRecorder | Eliminación lógica sin cascadas, protección de referencias vigentes y rollback de negocio junto con Audit. |
+| 05 | [Acta EP-03](../refinamiento/CommerceCore_Acta_Refinamiento_EP03_001.md) | Proyección pública independiente pendiente de G. |
+
+Las definiciones 01–04 del alcance administrativo se verificaron con V7, las pruebas HTTP/OIDC, Audit y la regresión acumulada en Java 21. Resultado de Surefire 210/210 y Failsafe 3/3. Se conserva pendiente la aceptación independiente. [Evidencia y comandos](../refinamiento/plan-ejecucion.md#codex-impl-ep03-001--entrega-administrativa-hu-007).

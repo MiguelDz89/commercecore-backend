@@ -7,5 +7,8 @@ public interface ProductAdministration {
     Product get(UUID tenant,UUID id);
     List<Product> list(UUID tenant,int offset,int limit,String sku,String name,UUID category,Product.Status status,Product.Type type,UUID parent);
     Product update(UUID tenant,UUID id,ProductPatch patch);
+    UUID changeSingleStatus(UUID tenant, ProductStatusChange change);
     UUID changeStatus(UUID tenant, ProductStatusChange change);
+    UUID changePublication(UUID tenant, ProductPublicationChange change);
+    UUID changePublications(UUID tenant, ProductPublicationChange change);
 }

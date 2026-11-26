@@ -635,3 +635,45 @@ Validados `main`, HEAD `cf76377b7ddbeed55bec938b4c463ce0a1196fca` y 163 entradas
 Confirmar el corte RBAC. La API actual admite `PRODUCT_READ` o `CATEGORY_MANAGE` para leer, y `CATEGORY_MANAGE` para mutar. El perfil técnico `CATALOG_MANAGER` concede `CATEGORY_MANAGE`. La recomendación es pasar a los cuatro permisos explícitos con concesiones verificadas antes del corte y conservar el código y asignaciones previas como histórico.
 
 Tras resolver el DoR, ejecutar secuencialmente V7 con checks de datos y RBAC, mutaciones administrativas y asociaciones con el bloqueo y Audit existentes, QA focalizada y `clean verify` con Java 21. Mantener la comparación histórica de P1 fijada en V1–V6 y las pruebas funcionales en la última versión. Este corte fue de inspección documental y estática. Implementación y QA pendientes.
+
+### CODEX-IMPL-EP03-001 — DoR aprobado · 26/11/2026
+
+CAT-D01 fija código exacto e inmutable y unicidad de nombre recortado e insensible a mayúsculas, con tildes distintas y reserva tras baja. CAT-D02 fija ACTIVE de alta, DELETED terminal, orden opcional no negativo y control optimista desde 0. CAT-D03 fija secundarias para SIMPLE, COMPOSITE y VARIABLE con autorización PRODUCT_CREATE/UPDATE y conservación de asociaciones inactivas existentes. VARIANT conserva su contrato hasta EP-04. CAT-D04 protege productos no archivados y subcategorías no eliminadas; conserva referencias históricas, incluidos atributos. CAT-D05 exige los cuatro permisos explícitos, conserva CATEGORY_MANAGE y excluye concesiones automáticas. CAT-D06 autoriza V7 con diagnósticos previos, preservación de datos, valores iniciales aprobados y mínimo privilegio.
+
+**DoR administrativo satisfecho.** Hito V7 y persistencia con actualización V6→V7 y checks de legado. Le siguen servicios y API con autorización, bloqueo Catalog, CAS y Audit. Cierre mediante QA focalizada y regresión Java 21 en PostgreSQL y Keycloak temporales. La definición 05 queda pendiente de G.
+
+### CODEX-IMPL-EP03-001 — Entrega administrativa HU-007
+
+V7 añade diagnóstico previo de nombres y jerarquía, unicidad por padre y tenant, versión, orden, relaciones secundarias y los cuatro permisos específicos. Los seis SQL activos anteriores y las trece copias históricas coinciden con sus manifiestos SHA-256. SHA-256 de V7: `248f41e56ea38e7011e4c6e1e689c2e553ac876f83729d8188e2693fbdcbad1d`.
+
+Los cambios de categoría y clasificación usan el bloqueo de Catalog, la versión esperada y la misma transacción que Audit. La prueba comparativa de P1 conserva el corte V1–V6. Las pruebas funcionales usan V7. PostgreSQL 18.7 y Keycloak se aprovisionan en recursos temporales. El contraste de permisos conserva el perfil técnico heredado y prohíbe que `CATEGORY_MANAGE` actúe como autorización alternativa.
+
+| Definición | Evidencia anterior | Cambio y prueba focalizada | Pendiente funcional |
+| --- | --- | --- | --- |
+| 01 | Padre segregado y detección de ciclos al mover. | Límite de tres niveles y validación de subárbol. Pruebas HTTP de cuarto nivel, ciclos y movimientos concurrentes. | — |
+| 02 | Código y nombre obligatorios. | Nombre recortado y unicidad con tildes, orden y versión. Pruebas HTTP de duplicados y versión y actualización V6→V7. | — |
+| 03 | Solo principal. | Secundarias por empresa con autorización Product. Pruebas HTTP de conservación, edición, exclusión de duplicados y carrera contra eliminación. | Herencia de VARIANT en EP-04. |
+| 04 | Activación e inactivación auditadas. | Eliminación lógica, protección de dependencias, reserva de códigos y nombres y control optimista. Pruebas HTTP de baja lógica y rollback de una mutación ante fallo real de Audit. | H/I conserva la coordinación transversal. |
+| 05 | Modelo editable. | Se conserva el alcance administrativo. | Proyección y publicación separada en G. |
+
+[API de categorías](../security/categorias.md) · [Trazabilidad](../security/trazabilidad-refinamiento.md#hu-007--implementación-administrativa).
+
+| Área | Archivos del incremento |
+| --- | --- |
+| Flyway | `V7__administrative_categories.sql`. |
+| Categorías | `CategoryResource`, `CreateCategoryRequest`, `CategoryPatchRequest`, `CategoryVersionRequest`, `CategoryResponse`, `CategoryAdministration`, `CategoryAdministrationService`, `CategoryPatch`, `CategoryStore`, `Category` y `JdbcCategoryStore`. |
+| Clasificación de productos | `ProductResource`, `CreateProductRequest`, `ProductPatchRequest`, `ProductResponse`, `CreateProduct`, `ProductAdministrationService`, `ProductPatch`, `Product` y `JdbcProductStore`. |
+| Audit | `CategoryAuditEvent`, `JdbcCategoryAuditRecorder` y `ProductAuditEvent`. |
+| Pruebas | `CatalogLockAuthorizationTest`, `OidcPlatformAuthorizationTest`, `P1BaselineMigrationTest`, `P1CentralAuditHttpTest` y `SprintOnePackagedIT`. |
+| Documentación | Acta EP03-001, plan de ejecución, matriz de HU, trazabilidad y referencias de API administrativa, categorías y productos simples. |
+
+La ejecución focalizada posterior al ajuste de colación registró 27 de 29 casos exitosos. Dos fixtures HTTP enviaban mutaciones de categoría sin la versión requerida. Se corrigieron ambas solicitudes conservando sus aserciones. En la regresión con Java 21.0.6, Surefire pasó 210 de 210, incluidos 51 casos de OIDC/HTTP, seis de Audit centralizado y 14 del grupo de migraciones P1 y HU-007.
+
+```powershell
+java -version
+mvn -o '-Dquarkus.datasource.devservices.enabled=false' '-Dtest=CatalogLockAuthorizationTest,P1CentralAuditHttpTest,OidcPlatformAuthorizationTest#categoriesHttpSecurityHierarchyConcurrencyAndAudit+categoryReactivationRequiresActiveParentAndSerializesWithDeactivation+categoryClassificationAndLogicalDeletion+categoryDeletionSerializesWithNewProductClassification+simpleProductsHttpOptimisticLockAndTenantIsolation,P1BaselineMigrationTest' test
+mvn -o '-Dquarkus.datasource.devservices.enabled=false' '-DskipITs=false' clean verify
+git diff --check
+```
+
+**Cierre técnico administrativo propuesto.** `clean verify` terminó con código 0. Surefire pasó 210 de 210 y Failsafe pasó 3 de 3, incluido `SprintOnePackagedIT`, con cero fallos, errores y omisiones. Se acreditaron instalación limpia, actualización V6→V7 con rechazo sin regularización automática, permisos efectivos de runtime, contrato HTTP/OpenAPI, clasificación y baja concurrentes, y rollback con fallo real de Audit. `git diff --check` devolvió 0. La ejecución se limitó a infraestructura temporal. Se mantiene pendiente la aceptación independiente. HU-007.05 sigue en G y la herencia de variantes en EP-04.

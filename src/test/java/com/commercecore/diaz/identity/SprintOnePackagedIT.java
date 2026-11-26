@@ -75,6 +75,10 @@ class SprintOnePackagedIT {
             var q=c.prepareStatement("INSERT INTO role_permission(tenant_id,role_id,permission_code) SELECT tenant_id,role_id,'PRODUCT_PRICE_TIER_READ' FROM app_role WHERE tenant_id=? AND code='PRICE_MANAGER'")){
             q.setObject(1,tenantA);q.executeUpdate();
         }
+        try(var c=DriverManager.getConnection(SprintOneIntegrationResource.jdbc,SprintOneIntegrationResource.username,SprintOneIntegrationResource.password);
+            var q=c.prepareStatement("INSERT INTO role_permission(tenant_id,role_id,permission_code) SELECT tenant_id,role_id,'CATEGORY_CREATE' FROM app_role WHERE tenant_id=? AND code='CATALOG_MANAGER'")){
+            q.setObject(1,tenantA);assertEquals(1,q.executeUpdate());
+        }
         String category=given().auth().oauth2(adminA).contentType("application/json").body(Map.of("code","IT","name","Integration"))
                 .post(a+"/categories").then().statusCode(201).extract().path("categoryId");
         String product=given().auth().oauth2(adminA).contentType("application/json").body(Map.of("sku","IT-SKU","name","Product","categoryId",category))

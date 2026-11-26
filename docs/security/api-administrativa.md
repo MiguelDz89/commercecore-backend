@@ -105,12 +105,11 @@ suspensión de empresas ni auditoría global; siguen fuera del alcance actual.
 
 ## Categorías
 
-`GET` y `POST /api/v1/tenants/{tenantId}/categories`, `GET` y `PATCH
-/api/v1/tenants/{tenantId}/categories/{categoryId}`, y los `POST` de
-`deactivation` y `reactivation` administran categorías. La lectura requiere
-`PRODUCT_READ` o `CATEGORY_MANAGE`; toda escritura requiere `CATEGORY_MANAGE`.
-El contrato, búsqueda, transacciones y límites están detallados en
-`docs/security/categorias.md`.
+La colección `/api/v1/tenants/{tenantId}/categories` usa `CATEGORY_READ`
+para listar o consultar y `CATEGORY_CREATE` para el alta. PATCH, inactivación
+y reactivación usan `CATEGORY_UPDATE`. DELETE lógico usa `CATEGORY_DELETE`.
+Las mutaciones de una categoría existente requieren su versión. El contrato,
+la transición de permisos y los límites están detallados en [Categorías](categorias.md).
 
 ## Productos simples
 

@@ -25,19 +25,20 @@ public class ProductPriceAdministrationService implements ProductPriceAdministra
     private final ProductPriceStore store; private final CategoryStore locks; private final TenantAuthorization auth;
     private final TenantStatusQuery tenants; private final ActiveAccountQuery accounts; private final PriceAuditRecorder audit;
     private final TenantCommercialSettingsQuery settings;
+    private final CatalogSettingsQuery catalogSettings;
     private final ExchangeRateStore rates;
-    public ProductPriceAdministrationService(ProductPriceStore store,CategoryStore locks,TenantAuthorization auth,TenantStatusQuery tenants,ActiveAccountQuery accounts,PriceAuditRecorder audit,TenantCommercialSettingsQuery settings,ExchangeRateStore rates){
-        this.store=store;this.locks=locks;this.auth=auth;this.tenants=tenants;this.accounts=accounts;this.audit=audit;this.settings=settings;this.rates=rates;
+    public ProductPriceAdministrationService(ProductPriceStore store,CategoryStore locks,TenantAuthorization auth,TenantStatusQuery tenants,ActiveAccountQuery accounts,PriceAuditRecorder audit,TenantCommercialSettingsQuery settings,CatalogSettingsQuery catalogSettings,ExchangeRateStore rates){
+        this.store=store;this.locks=locks;this.auth=auth;this.tenants=tenants;this.accounts=accounts;this.audit=audit;this.settings=settings;this.catalogSettings=catalogSettings;this.rates=rates;
     }
-    @Transactional public ProductPriceStore.Sale sale(UUID tenant,UUID product){prepare(tenant,"PRODUCT_READ",false);return requireSale(tenant,product);}
-    @Transactional public List<PriceSchedule.Tier> tiers(UUID tenant,UUID product){prepare(tenant,"PRODUCT_PRICE_TIER_READ",true);requireSale(tenant,product);return store.tiers(tenant,product);}
-    @Transactional public ProductPriceStore.Cost cost(UUID tenant,UUID product){prepare(tenant,"PRODUCT_COST_READ",false);return requireCost(tenant,product);}
+    @Transactional public ProductPriceStore.Sale sale(UUID tenant,UUID product){authorize(tenant,"PRODUCT_READ");return requireSale(tenant,product);}
+    @Transactional public List<PriceSchedule.Tier> tiers(UUID tenant,UUID product){lockForSale(tenant,product,"PRODUCT_PRICE_TIER_READ");requireSale(tenant,product);return store.tiers(tenant,product);}
+    @Transactional public ProductPriceStore.Cost cost(UUID tenant,UUID product){authorize(tenant,"PRODUCT_COST_READ");return requireCost(tenant,product);}
     @Transactional public BigDecimal quote(UUID tenant,UUID product,BigDecimal quantity){
-        prepare(tenant,"PRODUCT_PRICE_TIER_READ",true);
+        lockForSale(tenant,product,"PRODUCT_PRICE_TIER_READ");
         var sale=requireSale(tenant,product);
         var mode = requireCommercialSettings(tenant);
         requireSameCurrency(mode.currency(),sale.currency());
-        boolean fractional = mode.fractionalQuantitiesEnabled() && sale.fractionalQuantitiesEnabled();
+        boolean fractional = allowsFractionalQuantities(tenant) && sale.fractionalQuantitiesEnabled();
         PriceSchedule.requireQuantity(quantity,fractional);
         if(!sale.configured())throw new ProductConflictException("Price not configured");
         var schedule=new PriceSchedule(sale.price(),store.tiers(tenant,product));
@@ -47,11 +48,11 @@ public class ProductPriceAdministrationService implements ProductPriceAdministra
     }
     @Transactional public void updateSale(UUID tenant,UUID product,long version,PriceSchedule schedule){
         if(version<0 || schedule==null)throw new IllegalArgumentException("Invalid price");
-        UUID actor=prepare(tenant,"PRODUCT_PRICE_UPDATE",true);var previous=requireSale(tenant,product);
+        UUID actor=lockForSale(tenant,product,"PRODUCT_PRICE_UPDATE");var previous=requireSale(tenant,product);
         if(previous.archived() || previous.version()!=version)throw new ProductConflictException("Product version conflict");
         var mode = requireCommercialSettings(tenant);
         requireSameCurrency(mode.currency(),previous.currency());
-        schedule.validateNewTiers(mode.fractionalQuantitiesEnabled() && previous.fractionalQuantitiesEnabled());
+        schedule.validateNewTiers(allowsFractionalQuantities(tenant) && previous.fractionalQuantitiesEnabled());
         var before=store.tiers(tenant,product);
         if(!store.updateSale(tenant,product,actor,version,schedule))throw new ProductConflictException("Product version conflict");
         audit.sale(tenant,actor,product,snapshot(previous.configured(),previous.configured()?previous.price():null,before),snapshot(true,schedule.retailPrice(),schedule.tiers()));
@@ -59,7 +60,10 @@ public class ProductPriceAdministrationService implements ProductPriceAdministra
     @Transactional
     public void updateCost(UUID tenant,UUID product,long version,BigDecimal cost,String sourceCurrency,LocalDate date) {
         if(version<0) throw new IllegalArgumentException("Invalid version");
-        UUID actor=prepare(tenant,"PRODUCT_COST_UPDATE",true);
+        authorize(tenant,"PRODUCT_COST_UPDATE");
+        requireCost(tenant,product);
+        locks.lockHierarchy(tenant);
+        UUID actor=authorize(tenant,"PRODUCT_COST_UPDATE");
         var previous=requireCost(tenant,product);
         if(previous.archived() || previous.version()!=version) throw new ProductConflictException("Product version conflict");
         var mode=requireCommercialSettings(tenant);
@@ -101,12 +105,24 @@ public class ProductPriceAdministrationService implements ProductPriceAdministra
         return settings.commercialSettings(tenant).orElseThrow(ProductPriceAdministrationService::denied);
     }
 
+    private boolean allowsFractionalQuantities(UUID tenant) {
+        return catalogSettings.findSettings(tenant).orElseThrow(ProductPriceAdministrationService::denied)
+                .fractionalQuantitiesEnabled();
+    }
+
     private static void requireSameCurrency(String company, String product) {
         if (!company.equals(product)) throw new ProductConflictException("Historical product currency requires reconciliation");
     }
 
-    private UUID prepare(UUID tenant,String permission,boolean write){
-        if(tenant==null)throw new IllegalArgumentException("Invalid tenant");if(write)locks.lockHierarchy(tenant);
+    private UUID lockForSale(UUID tenant,UUID product,String permission){
+        authorize(tenant,permission);
+        requireSale(tenant,product);
+        locks.lockHierarchy(tenant);
+        return authorize(tenant,permission);
+    }
+
+    private UUID authorize(UUID tenant,String permission){
+        if(tenant==null)throw new IllegalArgumentException("Invalid tenant");
         if(auth.hasPermission(tenant,permission)!=TenantPermissionDecision.ALLOW || tenants.statusOf(tenant)!=TenantStatusQuery.Result.ACTIVE)throw denied();
         return accounts.currentAccountId().orElseThrow(ProductPriceAdministrationService::denied);
     }

@@ -4,6 +4,12 @@
 
 ## HU-007 — Categorías, definiciones 01–05
 
+**Aprobación de entrada, 26/11/2026.** El Líder Técnico aprobó expresamente CAT-D01–D06.
+
+CAT-D01 fija código exacto e inmutable y unicidad de nombre recortado e insensible a mayúsculas, con tildes distintas y reserva tras baja. CAT-D02 fija ACTIVE de alta, DELETED terminal, orden opcional no negativo y control optimista desde 0. CAT-D03 fija secundarias para SIMPLE, COMPOSITE y VARIABLE con autorización PRODUCT_CREATE/UPDATE y conservación de asociaciones inactivas existentes. VARIANT conserva su contrato hasta EP-04. CAT-D04 protege productos no archivados y subcategorías no eliminadas; conserva referencias históricas, incluidos atributos. CAT-D05 exige los cuatro permisos explícitos, conserva CATEGORY_MANAGE y excluye concesiones automáticas. CAT-D06 autoriza V7 con diagnósticos previos, preservación de datos, valores iniciales aprobados y mínimo privilegio.
+
+La definición 05 queda para G y la gestión de atributos vinculados para HU-010.
+
 01. Jerarquía hasta tres niveles, sin dependencias circulares. 02. Código interno, nombre y estado son obligatorios; descripción, categoría padre y orden de presentación son opcionales. Código único por empresa y nombre único entre categorías del mismo nivel y padre. 03. Cada producto tiene una categoría principal y puede asociarse a categorías secundarias. 04. Categorías activas, inactivas o eliminadas lógicamente; una inactiva no admite nuevas asociaciones. No eliminar con productos o subcategorías vigentes ni eliminar productos en cascada. 05. La información publicada es independiente de la editable. Mostrar públicamente solo categorías asociadas a productos públicamente visibles; cambios de clasificación se reflejan mediante publicación o republicación autorizada.
 
 ## HU-008 — Productos simples, definiciones 06–10
@@ -70,7 +76,7 @@ Las acciones autorizadas relevantes deben conservar actor, tenant, cambios e his
 
 ## Brechas y dependencias para diseño posterior
 
-- El contrato actual de categoría exige código y nombre en `CreateCategoryRequest`; profundidad, unicidad por padre, dependencias y categorías secundarias requieren contraste completo antes de atribuir cumplimiento.
+- Al refinar EP-03, `CreateCategoryRequest` exigía código y nombre. Profundidad, unicidad por padre, dependencias y categorías secundarias quedaron como brechas administrativas de HU-007. CAT-D01–D06 fijan el alcance de su adecuación. [Implementación y estado de verificación](plan-ejecucion.md#codex-impl-ep03-001--entrega-administrativa-hu-007).
 - El plan D registra atributos de variantes como códigos y valores textuales libres, por lo que tipos, herencia y validaciones aprobadas requieren análisis de compatibilidad. El plan F acredita indicadores de publicación y operaciones administrativas, no tablas publicadas independientes ni condición PENDIENTE_PUBLICACION. G debe diseñar OBS-003; no se reabre F automáticamente.
 - La mutabilidad del SKU solo en DRAFT, campos obligatorios, indicadores de secciones y autorización de cada sección requieren contraste con código, contratos y pruebas actuales. El código de barras queda para otro incremento.
 - El cierre técnico histórico de D/E/F conserva el alcance de sus evidencias y sigue sujeto a aceptación independiente y regresión integral. No se declara implementada una regla nueva por la existencia de esos cierres.

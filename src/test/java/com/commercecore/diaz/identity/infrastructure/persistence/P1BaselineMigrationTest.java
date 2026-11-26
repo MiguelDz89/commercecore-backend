@@ -58,7 +58,9 @@ class P1BaselineMigrationTest {
 
         historyFlyway = Flyway.configure().dataSource(url(historical), MIGRATOR, MIGRATOR_SECRET)
                 .initSql("SET ROLE " + OWNER).locations("classpath:db/p1-history").load();
-        candidateFlyway = DatabaseStartup.migrator(url(candidate), MIGRATOR_SECRET);
+        candidateFlyway = Flyway.configure().dataSource(url(candidate), MIGRATOR, MIGRATOR_SECRET)
+                .locations(DatabaseStartup.LOCATION).initSql("SET ROLE commercecore_owner").target("6")
+                .ignoreMigrationPatterns("*:future", "*:pending").load();
         assertEquals(13, historyFlyway.migrate().migrationsExecuted);
         assertEquals(6, DatabaseStartup.migrateAndValidate(candidateFlyway).migrationsExecuted);
         try (var c = admin(candidate)) {
@@ -97,6 +99,44 @@ class P1BaselineMigrationTest {
 
     private static Connection runtime() throws SQLException {
         return DriverManager.getConnection(url(candidate), RUNTIME, RUNTIME_SECRET);
+    }
+
+    @Test
+    void categoryUpgradeRejectsIncompatibleDataAndPreservesCompatibleRows() throws SQLException {
+        try(var upgrade=database()) {
+            upgrade.start();
+            String jdbc=url(upgrade);
+            DatabaseStartup.provision(jdbc,ADMIN,ADMIN_SECRET,MIGRATOR_SECRET,RUNTIME_SECRET);
+            Flyway v6=Flyway.configure().dataSource(jdbc,MIGRATOR,MIGRATOR_SECRET)
+                    .locations(DatabaseStartup.LOCATION).initSql("SET ROLE " + OWNER).target("6")
+                    .ignoreMigrationPatterns("*:future","*:pending").load();
+            assertEquals(6,v6.migrate().migrationsExecuted);
+            var tenant=new TenantFixture(UUID.randomUUID(),UUID.randomUUID());
+            var root=UUID.randomUUID();
+            var duplicate=UUID.randomUUID();
+            try(var c=admin(upgrade)) {
+                seedTenant(c,tenant);
+                execute(c,"INSERT INTO category(category_id,tenant_id,code,name,status) VALUES (?,?,'A','Árbol','INACTIVE')",
+                        root,tenant.tenant());
+                execute(c,"INSERT INTO category(category_id,tenant_id,code,name) VALUES (?,?,'B','ÁRBOL')",
+                        duplicate,tenant.tenant());
+                Flyway latest=DatabaseStartup.migrator(jdbc,MIGRATOR_SECRET);
+                assertThrows(org.flywaydb.core.api.FlywayException.class, latest::migrate);
+                assertEquals(2L,scalar(c,"SELECT count(*) FROM category"));
+                assertEquals(0L,scalar(c,"SELECT count(*) FROM information_schema.columns WHERE table_name='category' AND column_name='version'"));
+                execute(c,"UPDATE category SET name='Arbol' WHERE category_id=?",duplicate);
+                assertEquals(1,DatabaseStartup.migrateAndValidate(latest).migrationsExecuted);
+                assertEquals(1L,scalar(c,"SELECT count(*) FROM category WHERE status='INACTIVE' AND version=0 AND presentation_order IS NULL"));
+                assertEquals(2L,scalar(c,"SELECT count(*) FROM category"));
+                assertEquals(29L,scalar(c,"SELECT count(*) FROM permission"));
+                assertEquals(0L,scalar(c,"SELECT count(*) FROM role_permission"));
+            }
+            try(var c=DriverManager.getConnection(jdbc,RUNTIME,RUNTIME_SECRET)) {
+                assertSqlState("42501",() -> execute(c,"UPDATE category SET code='OTHER' WHERE category_id=?",root));
+                assertSqlState("42501",() -> execute(c,"DELETE FROM category WHERE category_id=?",root));
+                assertEquals(2L,scalar(c,"SELECT count(*) FROM category"));
+            }
+        }
     }
 
     @Test

@@ -20,7 +20,7 @@ public class JdbcCategoryAuditRecorder implements CategoryAuditRecorder {
     @Override
     public void record(CategoryAuditEvent event) {
         writer.write(new AuditEventWriter.Event(event.tenantId(), event.actorAccountId(),
-                AuditOrigin.tenant(AuditOrigin.Module.CATALOG, "CATEGORY_MANAGE"),
+                AuditOrigin.tenant(AuditOrigin.Module.CATALOG, event.action().permission()),
                 "CATEGORY", event.categoryId(), "CATEGORY_" + event.action().name(),
                 event.before() == null ? null : mapper.valueToTree(event.before()), mapper.valueToTree(event.after()), null));
     }

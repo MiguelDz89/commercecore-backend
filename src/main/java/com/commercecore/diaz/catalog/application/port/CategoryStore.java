@@ -7,8 +7,9 @@ public interface CategoryStore {
     void lockHierarchy(UUID tenant);
     Optional<Category> find(UUID tenant,UUID id);
     List<Category> list(UUID tenant,int offset,int limit,String search);
-    boolean createsCycle(UUID tenant,UUID id,UUID parent);
+    boolean fitsHierarchy(UUID tenant,UUID id,UUID parent);
     boolean hasActiveChildren(UUID tenant,UUID id);
-    Category insert(UUID tenant,String code,String name,String description,UUID parent);
+    boolean hasLiveDependencies(UUID tenant,UUID id);
+    Category insert(UUID tenant,String code,String name,String description,UUID parent,Integer presentationOrder);
     Category save(Category category);
 }

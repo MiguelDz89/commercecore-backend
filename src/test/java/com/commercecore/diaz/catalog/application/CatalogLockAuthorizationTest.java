@@ -30,7 +30,7 @@ class CatalogLockAuthorizationTest {
     private static final UUID ITEM = UUID.randomUUID();
     private static final UUID REFERENCE = UUID.randomUUID();
     private static final Category CATEGORY = new Category(ITEM, TENANT, null, "CAT", "Category", null,
-            Category.Status.ACTIVE, Instant.EPOCH, Instant.EPOCH);
+            Category.Status.ACTIVE, Instant.EPOCH, Instant.EPOCH, null, 0);
     private static final Product PRODUCT = new Product(ITEM, TENANT, REFERENCE, null, "Product", null,
             Product.Status.DRAFT, 0, Instant.EPOCH, Instant.EPOCH, "UNIT", false, Product.Type.VARIABLE,
             null, Map.of(), false, false);
@@ -45,12 +45,12 @@ class CatalogLockAuthorizationTest {
             new Operation("publication batch", "PRODUCT_PUBLISH", true, f -> f.products.changePublications(TENANT,
                     new ProductPublicationChange(ProductPublicationChange.Action.PUBLISH, null,
                             List.of(new ProductPublicationChange.Item(ITEM, 0))))),
-            new Operation("category create", "CATEGORY_MANAGE", true,
-                    f -> f.categories.create(TENANT, "CAT", "Example", null, REFERENCE)),
-            new Operation("category update", "CATEGORY_MANAGE", true,
-                    f -> f.categories.update(TENANT, ITEM, new CategoryPatch(false, null, false, null, true, REFERENCE))),
-            new Operation("category deactivate", "CATEGORY_MANAGE", true, f -> f.categories.deactivate(TENANT, ITEM)),
-            new Operation("category reactivate", "CATEGORY_MANAGE", true, f -> f.categories.reactivate(TENANT, ITEM)),
+            new Operation("category create", "CATEGORY_CREATE", true,
+                    f -> f.categories.create(TENANT, "CAT", "Example", null, REFERENCE, null)),
+            new Operation("category update", "CATEGORY_UPDATE", true,
+                    f -> f.categories.update(TENANT, ITEM, new CategoryPatch(0, false, null, false, null, true, REFERENCE, false, null))),
+            new Operation("category deactivate", "CATEGORY_UPDATE", true, f -> f.categories.deactivate(TENANT, ITEM, 0)),
+            new Operation("category reactivate", "CATEGORY_UPDATE", true, f -> f.categories.reactivate(TENANT, ITEM, 0)),
             new Operation("tiers", "PRODUCT_PRICE_TIER_READ", true, f -> f.prices.tiers(TENANT, ITEM)),
             new Operation("quote", "PRODUCT_PRICE_TIER_READ", true, f -> f.prices.quote(TENANT, ITEM, BigDecimal.ONE)),
             new Operation("sale update", "PRODUCT_PRICE_UPDATE", true,
@@ -110,10 +110,10 @@ class CatalogLockAuthorizationTest {
                         new ProductStatusChange.Item(ITEM, 0), new ProductStatusChange.Item(REFERENCE, 0)))));
         assertEquals(0, batch.locks);
 
-        var category = new Fixture("CATEGORY_MANAGE");
+        var category = new Fixture("CATEGORY_UPDATE");
         category.hiddenId = REFERENCE;
         assertThrows(SecurityException.class, () -> category.categories.update(TENANT, ITEM,
-                new CategoryPatch(false, null, false, null, true, REFERENCE)));
+                new CategoryPatch(0, false, null, false, null, true, REFERENCE, false, null)));
         assertEquals(0, category.locks);
 
         var variant = new Fixture("PRODUCT_CREATE");
