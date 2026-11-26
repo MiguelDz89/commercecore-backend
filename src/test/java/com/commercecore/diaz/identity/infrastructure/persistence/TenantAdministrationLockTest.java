@@ -1,5 +1,9 @@
 package com.commercecore.diaz.identity.infrastructure.persistence;
 
+import com.commercecore.diaz.audit.support.P1AuditDatabaseResource;
+import com.commercecore.diaz.audit.support.P1AuditTestProfile;
+import io.quarkus.test.common.QuarkusTestResource;
+import io.quarkus.test.junit.TestProfile;
 import com.commercecore.diaz.identity.application.TenantAdministrationLockException;
 import com.commercecore.diaz.identity.application.port.TenantAdministrationLock;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -16,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
+@TestProfile(P1AuditTestProfile.class)
+@QuarkusTestResource(value = P1AuditDatabaseResource.class, restrictToAnnotatedClass = true)
 class TenantAdministrationLockTest {
     @Inject TenantAdministrationLock lock;
     @Inject DataSource dataSource;

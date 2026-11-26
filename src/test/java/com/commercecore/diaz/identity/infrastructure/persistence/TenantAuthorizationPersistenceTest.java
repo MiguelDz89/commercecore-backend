@@ -1,5 +1,10 @@
 package com.commercecore.diaz.identity.infrastructure.persistence;
 
+import com.commercecore.diaz.audit.support.P1AuditDatabaseResource;
+import com.commercecore.diaz.audit.support.P1AuditFixtures;
+import com.commercecore.diaz.audit.support.P1AuditTestProfile;
+import io.quarkus.test.common.QuarkusTestResource;
+import io.quarkus.test.junit.TestProfile;
 import com.commercecore.diaz.identity.application.AuthorizationEvaluationException;
 import com.commercecore.diaz.identity.application.AuthorizationIntegrityException;
 import com.commercecore.diaz.identity.application.CurrentActor;
@@ -19,9 +24,12 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
+@TestProfile(P1AuditTestProfile.class)
+@QuarkusTestResource(value = P1AuditDatabaseResource.class, restrictToAnnotatedClass = true)
 class TenantAuthorizationPersistenceTest {
     private static final String ISSUER = "https://issuer.example/realm";
     @Inject DataSource dataSource;
+    @Inject P1AuditFixtures fixtures;
     @Inject TenantPermissionLookup lookup;
 
     @Test
@@ -82,22 +90,30 @@ class TenantAuthorizationPersistenceTest {
     @Test
     @TestTransaction
     void inactiveAccountsAndMembershipsNeverGrantPermissions() throws SQLException {
-        Fixture f = fixture();
+        Fixture f = QuarkusTransaction.requiringNew().call(this::fixture);
         UUID membershipA = membership(f.user, f.tenantA, "ACTIVE");
         UUID roleA = role(f.tenantA, "ROLE_A");
         assign(f.tenantA, membershipA, roleA, "TENANT_READ");
         var authorization = service(Optional.of(f.actor), false);
         assertEquals(TenantPermissionDecision.ALLOW, authorization.hasPermission(f.tenantA, "TENANT_READ"));
         assertEquals(TenantPermissionDecision.DENY, authorization.hasPermission(f.tenantB, "TENANT_READ"));
-        exec("UPDATE user_account SET status = ? WHERE user_id = ?", "DISABLED", f.user);
+        setAccountStatus(f.user, "DISABLED");
         assertEquals(TenantPermissionDecision.DENY, authorization.hasPermission(f.tenantA, "TENANT_READ"));
-        exec("UPDATE user_account SET status = ? WHERE user_id = ?", "ACTIVE", f.user);
+        setAccountStatus(f.user, "ACTIVE");
         for (String status : new String[]{"INVITED", "SUSPENDED"}) {
             exec("UPDATE tenant_membership SET status = ? WHERE membership_id = ?", status, membershipA);
             assertEquals(TenantPermissionDecision.DENY, authorization.hasPermission(f.tenantA, "TENANT_READ"));
         }
         assertEquals(TenantPermissionDecision.DENY, service(Optional.of(f.actor), true)
                 .hasPermission(f.tenantB, "TENANT_READ"), "Global authority must not grant tenant permissions");
+    }
+
+    private void setAccountStatus(UUID account, String status) throws SQLException {
+        try (var c = fixtures.open(); var statement = c.prepareStatement("UPDATE user_account SET status=? WHERE user_id=?")) {
+            statement.setString(1, status);
+            statement.setObject(2, account);
+            assertEquals(1, statement.executeUpdate());
+        }
     }
 
     @Test

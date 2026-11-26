@@ -33,6 +33,26 @@ class SprintOnePackagedIT {
         UUID tenantB=create(platform,bAccount,"it-b-",List.of());
         assertEquals(1,countInitialAdministrator(tenantA,aAccount));
         assertEquals(1,countInitialAdministrator(tenantB,bAccount));
+        try (var c = DriverManager.getConnection(SprintOneIntegrationResource.jdbc,
+                SprintOneIntegrationResource.username, SprintOneIntegrationResource.password);
+             var activity = c.createStatement();
+             var runtime = activity.executeQuery("""
+                     SELECT count(*) FROM pg_stat_activity
+                     WHERE datname=current_database() AND usename='commercecore_runtime'
+                     """);
+             var audit = c.prepareStatement("""
+                     SELECT count(*) FROM audit_event
+                     WHERE tenant_id IN (?,?) AND entity_id=tenant_id AND action='TENANT_CREATED' AND outcome='SUCCESS'
+                     """)) {
+            assertTrue(runtime.next());
+            assertTrue(runtime.getInt(1) > 0, "Packaged application must use commercecore_runtime");
+            audit.setObject(1, tenantA);
+            audit.setObject(2, tenantB);
+            try (var rows = audit.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(2, rows.getInt(1));
+            }
+        }
         String a="/api/v1/tenants/"+tenantA, b="/api/v1/tenants/"+tenantB;
         given().auth().oauth2(platform).get(a+"/roles").then().statusCode(404);
         given().auth().oauth2(adminA).get(b+"/roles").then().statusCode(404);
@@ -98,7 +118,7 @@ class SprintOnePackagedIT {
             assertTrue(rows.next()); assertEquals(4,rows.getInt(1));
         }
         long before=countMemberships(tenantA), auditBefore=countAudit(tenantA);
-        String container=SprintOneIntegrationResource.postgres.getContainerId();
+        String container=SprintOneIntegrationResource.postgresId;
         try {
             DockerClientFactory.instance().client().pauseContainerCmd(container).exec();
             assertNotNull(token(KeycloakRealmResource.TENANT));
@@ -107,6 +127,7 @@ class SprintOnePackagedIT {
             unavailable.then().statusCode(503).contentType("application/problem+json");
             assertFalse(unavailable.asString().contains("SELECT"));
             assertFalse(unavailable.asString().contains(SprintOneIntegrationResource.password));
+            assertFalse(unavailable.asString().contains(SprintOneIntegrationResource.runtimePassword));
         } finally {
             DockerClientFactory.instance().client().unpauseContainerCmd(container).exec();
         }

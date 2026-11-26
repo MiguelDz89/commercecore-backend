@@ -18,6 +18,7 @@ public class KeycloakRealmResource implements QuarkusTestResourceLifecycleManage
     static final String OTHER = "u" + UUID.randomUUID().toString().replace("-", "");
     static final String UNPROVISIONED = "u" + UUID.randomUUID().toString().replace("-", "");
     static final String ONBOARD_TARGET = "u" + UUID.randomUUID().toString().replace("-", "");
+    static final String PROVISION_ONLY = "u" + UUID.randomUUID().toString().replace("-", "");
     static final String PASSWORD = UUID.randomUUID() + "-" + UUID.randomUUID();
     private Path realmFile;
     private Path foreignRealmFile;
@@ -48,8 +49,10 @@ public class KeycloakRealmResource implements QuarkusTestResourceLifecycleManage
                    {"username":"%s","enabled":true,"emailVerified":true,"firstName":"Test","lastName":"User","email":"tenant@example.invalid","credentials":[{"type":"password","temporary":false,"value":"%s"}],"clientRoles":{"commercecore-api":["TENANT_MANAGE"]}},
                    {"username":"%s","enabled":true,"emailVerified":true,"firstName":"Test","lastName":"User","email":"other@example.invalid","credentials":[{"type":"password","temporary":false,"value":"%s"}],"clientRoles":{"other-client":["PLATFORM_SUPER_ADMIN"]}},
                    {"username":"%s","enabled":true,"emailVerified":true,"firstName":"Test","lastName":"User","email":"unprovisioned@example.invalid","credentials":[{"type":"password","temporary":false,"value":"%s"}],"clientRoles":{"commercecore-api":["PLATFORM_SUPER_ADMIN"]}},
-                   {"username":"%s","enabled":true,"emailVerified":true,"firstName":"Test","lastName":"User","email":"onboarding@example.invalid","credentials":[{"type":"password","temporary":false,"value":"%s"}]}]}
-                """.formatted(ADMIN, PASSWORD, MEMBER, PASSWORD, TENANT, PASSWORD, OTHER, PASSWORD, UNPROVISIONED, PASSWORD, ONBOARD_TARGET, PASSWORD);
+                   {"username":"%s","enabled":true,"emailVerified":true,"firstName":"Test","lastName":"User","email":"onboarding@example.invalid","credentials":[{"type":"password","temporary":false,"value":"%s"}]},
+                   {"username":"%s","enabled":true,"emailVerified":true,"firstName":"Test","lastName":"User","email":"provision-only@example.invalid","credentials":[{"type":"password","temporary":false,"value":"%s"}]}]}
+                """.formatted(ADMIN, PASSWORD, MEMBER, PASSWORD, TENANT, PASSWORD, OTHER, PASSWORD, UNPROVISIONED, PASSWORD,
+                        ONBOARD_TARGET, PASSWORD, PROVISION_ONLY, PASSWORD);
             Files.writeString(realmFile, realm);
             foreignRealmFile = Files.createTempFile("commercecore-foreign-realm-", ".json");
             Files.writeString(foreignRealmFile, realm.replace("\"realm\":\"commercecore-test\"", "\"realm\":\"foreign-test\""));

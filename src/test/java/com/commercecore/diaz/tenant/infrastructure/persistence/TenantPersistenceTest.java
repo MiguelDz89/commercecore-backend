@@ -1,5 +1,10 @@
 package com.commercecore.diaz.tenant.infrastructure.persistence;
 
+import com.commercecore.diaz.audit.support.P1AuditDatabaseResource;
+import com.commercecore.diaz.audit.support.P1AuditFixtures;
+import com.commercecore.diaz.audit.support.P1AuditTestProfile;
+import io.quarkus.test.common.QuarkusTestResource;
+import io.quarkus.test.junit.TestProfile;
 import com.commercecore.diaz.tenant.application.port.TenantRepository;
 import com.commercecore.diaz.tenant.domain.Tenant;
 import com.commercecore.diaz.tenant.domain.TenantStatus;
@@ -14,11 +19,14 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
+@TestProfile(P1AuditTestProfile.class)
+@QuarkusTestResource(value = P1AuditDatabaseResource.class, restrictToAnnotatedClass = true)
 class TenantPersistenceTest {
     @Inject TenantRepository repository;
     @Inject TenantPanacheStore store;
     @Inject TenantPersistenceMapper mapper;
     @Inject DataSource dataSource;
+    @Inject P1AuditFixtures fixtures;
     @Inject EntityManager entityManager;
 
     @Test
@@ -84,7 +92,8 @@ class TenantPersistenceTest {
                 assertNotNull(row.getObject("created_at"));
                 assertNotNull(row.getObject("updated_at"));
             }
-            try (var query = connection.prepareStatement(
+            try (var fixture = fixtures.open();
+                 var query = fixture.prepareStatement(
                     "SELECT count(*) FROM flyway_schema_history WHERE version IN ('1','2','3') AND success = true");
                  var rows = query.executeQuery()) {
                 assertTrue(rows.next());

@@ -3,29 +3,39 @@ package com.commercecore.diaz.identity.infrastructure.persistence;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ProductPricingV5MigrationTest {
+    private static GenericContainer<?> database(String name, String password) {
+        return new GenericContainer<>(DockerImageName.parse("postgres:18"))
+                .withEnv("POSTGRES_USER", "testuser")
+                .withEnv("POSTGRES_PASSWORD", password)
+                .withEnv("POSTGRES_DB", name)
+                .withExposedPorts(5432)
+                .waitingFor(Wait.forLogMessage(".*database system is ready to accept connections.*\\s", 2)
+                        .withStartupTimeout(Duration.ofMinutes(2)));
+    }
+
     @Test
     void upgradesHistoricalDataAndEnforcesPricingConstraints() throws Exception {
         String password = UUID.randomUUID().toString();
-        try (var pg = new GenericContainer<>(DockerImageName.parse("postgres:18"))
-                .withEnv("POSTGRES_USER", "testuser").withEnv("POSTGRES_PASSWORD", password)
-                .withEnv("POSTGRES_DB", "pricing_test").withExposedPorts(5432)) {
+        try (var pg = database("pricing_test", password)) {
             pg.start();
             String url = "jdbc:postgresql://" + pg.getHost() + ":" + pg.getMappedPort(5432) + "/pricing_test";
-            Flyway.configure().dataSource(url, "testuser", password).target("4").load().migrate();
+            Flyway.configure().locations("classpath:db/p1-history").dataSource(url, "testuser", password).target("4").load().migrate();
             UUID t=UUID.randomUUID(), other=UUID.randomUUID(), category=UUID.randomUUID(), product=UUID.randomUUID();
             try (var c=DriverManager.getConnection(url,"testuser",password); var s=c.createStatement()) {
                 s.execute("INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES ('"+t+"','test-one','Test','Test'),('"+other+"','test-two','Test','Test')");
                 s.execute("INSERT INTO category(tenant_id,category_id,code,name) VALUES ('"+t+"','"+category+"','C','Category')");
                 s.execute("INSERT INTO product(tenant_id,product_id,category_id,sku,name,sale_price) VALUES ('"+t+"','"+product+"','"+category+"','SKU','Product',12.34)");
             }
-            assertEquals(1,Flyway.configure().dataSource(url,"testuser",password).target("5").load().migrate().migrationsExecuted);
+            assertEquals(1,Flyway.configure().locations("classpath:db/p1-history").dataSource(url,"testuser",password).target("5").load().migrate().migrationsExecuted);
             try (var c=DriverManager.getConnection(url,"testuser",password); var s=c.createStatement()) {
                 try(var r=s.executeQuery("SELECT sale_price, sale_price_configured, cost_price, status FROM product WHERE product_id='"+product+"'")) {
                     assertTrue(r.next()); assertEquals("12.34",r.getBigDecimal(1).toPlainString()); assertFalse(r.getBoolean(2)); assertNull(r.getBigDecimal(3)); assertEquals("DRAFT",r.getString(4));
@@ -41,7 +51,7 @@ class ProductPricingV5MigrationTest {
                 try(var r=s.executeQuery("SELECT count(*) FROM permission WHERE permission_code IN ('PRODUCT_COST_READ','PRODUCT_COST_UPDATE','PRODUCT_PRICE_TIER_READ')")) { assertTrue(r.next()); assertEquals(3,r.getInt(1)); }
                 try(var r=s.executeQuery("SELECT count(*) FROM role_permission WHERE permission_code IN ('PRODUCT_COST_READ','PRODUCT_COST_UPDATE','PRODUCT_PRICE_TIER_READ')")) { assertTrue(r.next()); assertEquals(0,r.getInt(1)); }
             }
-            assertEquals(1, Flyway.configure().dataSource(url,"testuser",password).target("6").load().migrate().migrationsExecuted);
+            assertEquals(1, Flyway.configure().locations("classpath:db/p1-history").dataSource(url,"testuser",password).target("6").load().migrate().migrationsExecuted);
             try (var connection=DriverManager.getConnection(url,"testuser",password);
                     var statement=connection.prepareStatement("""
                         SELECT p.base_unit, t.fractional_quantities_enabled, p.fractional_quantities_enabled,
@@ -69,7 +79,7 @@ class ProductPricingV5MigrationTest {
                 write.setObject(2,product);
                 assertEquals(1,write.executeUpdate());
             }
-            assertEquals(1,Flyway.configure().dataSource(url,"testuser",password).target("7").load().migrate().migrationsExecuted);
+            assertEquals(1,Flyway.configure().locations("classpath:db/p1-history").dataSource(url,"testuser",password).target("7").load().migrate().migrationsExecuted);
             try(var connection=DriverManager.getConnection(url,"testuser",password);
                     var read=connection.prepareStatement("""
                         SELECT currency_code,cost_price,cost_source_amount,cost_exchange_rate
@@ -85,7 +95,7 @@ class ProductPricingV5MigrationTest {
                     assertNull(row.getBigDecimal(4));
                 }
             }
-            assertEquals(1,Flyway.configure().dataSource(url,"testuser",password).target("8").load().migrate().migrationsExecuted);
+            assertEquals(1,Flyway.configure().locations("classpath:db/p1-history").dataSource(url,"testuser",password).target("8").load().migrate().migrationsExecuted);
             UUID group=UUID.randomUUID(), variant=UUID.randomUUID(), otherCategory=UUID.randomUUID();
             try(var connection=DriverManager.getConnection(url,"testuser",password);
                     var statement=connection.createStatement()) {
@@ -122,7 +132,7 @@ class ProductPricingV5MigrationTest {
                 statement.execute("UPDATE product SET status='INACTIVE' WHERE product_id='"+variant+"'");
                 statement.execute("UPDATE product SET status='ARCHIVED' WHERE product_id='"+group+"'");
             }
-            assertEquals(1,Flyway.configure().dataSource(url,"testuser",password).target("9").load().migrate().migrationsExecuted);
+            assertEquals(1,Flyway.configure().locations("classpath:db/p1-history").dataSource(url,"testuser",password).target("9").load().migrate().migrationsExecuted);
             try (var connection=DriverManager.getConnection(url,"testuser",password);
                     var statement=connection.createStatement()) {
                 statement.execute("UPDATE product SET status='PENDING_RECEIPT' WHERE product_id='"+product+"'");
@@ -162,9 +172,9 @@ class ProductPricingV5MigrationTest {
                         SELECT count(*) FROM role_permission WHERE permission_code='PRODUCT_STATUS_UPDATE'
                         """)) { assertTrue(rows.next()); assertEquals(0,rows.getInt(1)); }
             }
-            assertEquals(0,Flyway.configure().dataSource(url,"testuser",password).target("9").load().migrate().migrationsExecuted);
+            assertEquals(0,Flyway.configure().locations("classpath:db/p1-history").dataSource(url,"testuser",password).target("9").load().migrate().migrationsExecuted);
             var beforeV10 = commercialSnapshot(url,"testuser",password,t);
-            assertEquals(1,Flyway.configure().dataSource(url,"testuser",password).target("10").load().migrate().migrationsExecuted);
+            assertEquals(1,Flyway.configure().locations("classpath:db/p1-history").dataSource(url,"testuser",password).target("10").load().migrate().migrationsExecuted);
             assertEquals(beforeV10,commercialSnapshot(url,"testuser",password,t));
             try (var connection=DriverManager.getConnection(url,"testuser",password); var statement=connection.createStatement()) {
                 try(var rows=statement.executeQuery("SELECT count(*) FROM product WHERE tenant_id='"+t+"' AND NOT published AND NOT ever_published")) {
@@ -219,22 +229,104 @@ class ProductPricingV5MigrationTest {
     }
 
     @Test
+    void upgradesV12WithoutGrantingPublicationPermissions() throws Exception {
+        String password = UUID.randomUUID().toString();
+        try (var pg = database("publication_permissions_test", password)) {
+            pg.start();
+            String url = "jdbc:postgresql://" + pg.getHost() + ":" + pg.getMappedPort(5432) + "/publication_permissions_test";
+            Flyway.configure().locations("classpath:db/p1-history").dataSource(url, "testuser", password).target("12").load().migrate();
+            try (var connection = DriverManager.getConnection(url, "testuser", password);
+                    var statement = connection.createStatement()) {
+                statement.execute("INSERT INTO tenant(slug,legal_name,display_name) VALUES ('existing-publication-test','Legal','Test')");
+            }
+            assertEquals(1, Flyway.configure().locations("classpath:db/p1-history").dataSource(url, "testuser", password).load().migrate().migrationsExecuted);
+            try (var connection = DriverManager.getConnection(url, "testuser", password);
+                    var statement = connection.createStatement();
+                    var rows = statement.executeQuery("""
+                            SELECT (SELECT count(*) FROM tenant WHERE slug='existing-publication-test'),
+                                   (SELECT count(*) FROM permission WHERE permission_code IN ('PRODUCT_PUBLISH','PRODUCT_UNPUBLISH','PRODUCT_REPUBLISH')),
+                                   (SELECT count(*) FROM role_permission WHERE permission_code IN ('PRODUCT_PUBLISH','PRODUCT_UNPUBLISH','PRODUCT_REPUBLISH'))
+                            """)) {
+                assertTrue(rows.next());
+                assertEquals(1, rows.getInt(1));
+                assertEquals(3, rows.getInt(2));
+                assertEquals(0, rows.getInt(3));
+            }
+        }
+    }
+
+    @Test
     void installsLifecycleMigrationFromAnEmptyDatabase() {
         String password=UUID.randomUUID().toString();
-        try (var pg=new GenericContainer<>(DockerImageName.parse("postgres:18"))
-                .withEnv("POSTGRES_USER","testuser").withEnv("POSTGRES_PASSWORD",password)
-                .withEnv("POSTGRES_DB","lifecycle_test").withExposedPorts(5432)) {
+        try (var pg = database("lifecycle_test", password)) {
             pg.start();
             String url="jdbc:postgresql://"+pg.getHost()+":"+pg.getMappedPort(5432)+"/lifecycle_test";
-            var configuration=Flyway.configure().dataSource(url,"testuser",password);
-            assertEquals(10,configuration.load().migrate().migrationsExecuted);
+            var configuration=Flyway.configure().locations("classpath:db/p1-history").dataSource(url,"testuser",password);
+            assertEquals(13,configuration.load().migrate().migrationsExecuted);
             assertEquals(0,configuration.load().migrate().migrationsExecuted);
             try(var connection=DriverManager.getConnection(url,"testuser",password);
                     var statement=connection.createStatement();
-                    var rows=statement.executeQuery("SELECT count(*) FROM pg_constraint WHERE conname='product_status_check'")) {
-                assertTrue(rows.next()); assertEquals(1,rows.getInt(1));
+                    var rows=statement.executeQuery("""
+                            SELECT to_regclass('tenant_catalog_settings') IS NOT NULL,
+                                   EXISTS (SELECT 1 FROM pg_constraint WHERE conname='product_status_check'),
+                                   (SELECT count(*) FROM permission WHERE permission_code IN ('PRODUCT_PUBLISH','PRODUCT_UNPUBLISH','PRODUCT_REPUBLISH')),
+                                   (SELECT count(*) FROM role_permission WHERE permission_code IN ('PRODUCT_PUBLISH','PRODUCT_UNPUBLISH','PRODUCT_REPUBLISH'))
+                            """)) {
+                assertTrue(rows.next()); assertTrue(rows.getBoolean(1)); assertTrue(rows.getBoolean(2));
+                assertEquals(3, rows.getInt(3)); assertEquals(0, rows.getInt(4));
             } catch(SQLException error) {
                 throw new IllegalStateException(error);
+            }
+        }
+    }
+
+    @Test
+    void migratesCatalogSettingsFromV10WithHistoricalFractionalModes() throws Exception {
+        String password = UUID.randomUUID().toString();
+        try (var pg = database("catalog_settings_test", password)) {
+            pg.start();
+            String url = "jdbc:postgresql://" + pg.getHost() + ":" + pg.getMappedPort(5432) + "/catalog_settings_test";
+            Flyway.configure().locations("classpath:db/p1-history").dataSource(url, "testuser", password).target("10").load().migrate();
+            try (var c = DriverManager.getConnection(url, "testuser", password); var st = c.createStatement()) {
+                st.execute("""
+                        INSERT INTO tenant (slug, legal_name, display_name, fractional_quantities_enabled)
+                        VALUES ('with-fractions', 'Legal', 'Test', true), ('whole-only', 'Legal', 'Test', false)
+                        """);
+            }
+            assertEquals(1, Flyway.configure().locations("classpath:db/p1-history").dataSource(url, "testuser", password).target("11").load()
+                    .migrate().migrationsExecuted);
+            try (var c = DriverManager.getConnection(url, "testuser", password); var st = c.createStatement()) {
+                try (var rows = st.executeQuery("""
+                        SELECT slug, fractional_quantities_enabled, max_batch_status_changes, max_batch_publish,
+                               max_batch_unpublish, max_batch_republish, presentation_mode_enabled, version,
+                               settings.created_at IS NOT NULL AND settings.updated_at = settings.created_at,
+                               settings.updated_by
+                        FROM tenant JOIN tenant_catalog_settings settings USING (tenant_id)
+                        ORDER BY slug
+                        """)) {
+                    for (String tenant : java.util.List.of("whole-only", "with-fractions")) {
+                        assertTrue(rows.next());
+                        assertEquals(tenant, rows.getString(1));
+                        assertEquals(tenant.equals("with-fractions"), rows.getBoolean(2));
+                        for (int column = 3; column <= 6; column++) assertEquals(100, rows.getInt(column));
+                        assertFalse(rows.getBoolean(7));
+                        assertEquals(0L, rows.getLong(8));
+                        assertTrue(rows.getBoolean(9));
+                        assertNull(rows.getObject(10));
+                    }
+                    assertFalse(rows.next());
+                }
+                assertEquals("42703", assertThrows(SQLException.class, () ->
+                        st.execute("SELECT fractional_quantities_enabled FROM tenant")).getSQLState());
+                assertEquals("23505", assertThrows(SQLException.class, () ->
+                        st.execute("INSERT INTO tenant_catalog_settings (tenant_id) SELECT tenant_id FROM tenant")).getSQLState());
+                assertEquals("23503", assertThrows(SQLException.class, () ->
+                        st.execute("INSERT INTO tenant_catalog_settings (tenant_id) VALUES (gen_random_uuid())")).getSQLState());
+                for (String limit : java.util.List.of("max_batch_status_changes", "max_batch_publish",
+                        "max_batch_unpublish", "max_batch_republish")) {
+                    assertEquals("23514", assertThrows(SQLException.class, () ->
+                            st.executeUpdate("UPDATE tenant_catalog_settings SET " + limit + "=0")).getSQLState());
+                }
             }
         }
     }

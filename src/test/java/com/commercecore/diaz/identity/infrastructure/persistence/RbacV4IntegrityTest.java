@@ -1,8 +1,12 @@
 package com.commercecore.diaz.identity.infrastructure.persistence;
 
+import com.commercecore.diaz.audit.support.P1AuditDatabaseResource;
+import com.commercecore.diaz.audit.support.P1AuditTestProfile;
+import io.quarkus.test.common.QuarkusTestResource;
+import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import javax.sql.DataSource;
+import com.commercecore.diaz.audit.support.P1AuditFixtures;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.UUID;
@@ -10,25 +14,27 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
+@TestProfile(P1AuditTestProfile.class)
+@QuarkusTestResource(value = P1AuditDatabaseResource.class, restrictToAnnotatedClass = true)
 class RbacV4IntegrityTest {
-    @Inject DataSource db;
+    @Inject P1AuditFixtures db;
 
     @Test
     void protectedRoleMayBeCreatedInSeveralStatementsButInvalidCommitsFail() throws Exception {
         UUID tenant=tenant(), valid=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,tenant,valid,"TENANT_ADMIN");
             for(String permission:new String[]{"TENANT_READ","TENANT_MANAGE","USER_MANAGE"}) permission(c,tenant,valid,permission);
             c.commit();
         }
         assertEquals(3,count("SELECT count(*) FROM role_permission WHERE tenant_id=? AND role_id=?",tenant,valid));
         UUID missingTenant=tenant(), missing=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,missingTenant,missing,"TENANT_ADMIN"); permission(c,missingTenant,missing,"TENANT_READ");
             SQLException error=assertThrows(SQLException.class,c::commit); assertEquals("23514",error.getSQLState()); c.rollback();
         }
         assertEquals(0,count("SELECT count(*) FROM app_role WHERE role_id=?",missing));
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); permission(c,tenant,valid,"PRODUCT_READ");
             SQLException error=assertThrows(SQLException.class,c::commit); assertEquals("23514",error.getSQLState()); c.rollback();
         }
@@ -38,12 +44,12 @@ class RbacV4IntegrityTest {
     @Test
     void ordinaryAdministrativePermissionsAndProtectedRoleChangesAreRejected() throws Exception {
         UUID tenant=tenant(), admin=UUID.randomUUID(), ordinary=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,tenant,admin,"TENANT_ADMIN");
             for(String p:new String[]{"TENANT_READ","TENANT_MANAGE","USER_MANAGE"}) permission(c,tenant,admin,p);
             role(c,tenant,ordinary,"ordinary"); c.commit();
         }
-        for(String p:new String[]{"USER_MANAGE","TENANT_MANAGE"}) try(var c=db.getConnection()) {
+        for(String p:new String[]{"USER_MANAGE","TENANT_MANAGE"}) try(var c=db.open()) {
             c.setAutoCommit(false); permission(c,tenant,ordinary,p);
             assertEquals("23514",assertThrows(SQLException.class,c::commit).getSQLState()); c.rollback();
         }
@@ -52,19 +58,19 @@ class RbacV4IntegrityTest {
         reject("DELETE FROM app_role WHERE role_id=?",admin);
         reject("UPDATE app_role SET code='TENANT_ADMIN' WHERE role_id=?",ordinary);
         UUID otherTenant=tenant();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             assertEquals("23514",assertThrows(SQLException.class,() -> execute(c,"UPDATE app_role SET tenant_id=? WHERE role_id=?",otherTenant,admin)).getSQLState());
         }
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             assertEquals("23514",assertThrows(SQLException.class,() -> role(c,tenant,UUID.randomUUID(),"tenant_admin")).getSQLState());
         }
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             assertEquals("23514",assertThrows(SQLException.class,() -> role(c,tenant,UUID.randomUUID(),"reader\t")).getSQLState());
         }
-        try(var c=db.getConnection(); var s=c.createStatement()) {
+        try(var c=db.open(); var s=c.createStatement()) {
             assertEquals("23514",assertThrows(SQLException.class,() -> s.execute("TRUNCATE role_permission CASCADE")).getSQLState());
         }
-        try(var c=db.getConnection(); var s=c.createStatement()) {
+        try(var c=db.open(); var s=c.createStatement()) {
             assertEquals("23514",assertThrows(SQLException.class,() -> s.execute("DELETE FROM permission WHERE permission_code='USER_MANAGE'")).getSQLState());
             assertEquals("23514",assertThrows(SQLException.class,() -> s.execute("UPDATE permission SET permission_code='RENAMED' WHERE permission_code='TENANT_READ'")).getSQLState());
         }
@@ -73,9 +79,10 @@ class RbacV4IntegrityTest {
     @Test
     void deletingOrdinaryRoleCascadesItsPermissions() throws Exception {
         UUID tenant=tenant(), role=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,tenant,role,"ordinary"); permission(c,tenant,role,"PRODUCT_READ"); c.commit();
             execute(c,"DELETE FROM app_role WHERE tenant_id=? AND role_id=?",tenant,role);
+            c.commit();
         }
         assertEquals(0,count("SELECT count(*) FROM role_permission WHERE tenant_id=? AND role_id=?",tenant,role));
     }
@@ -83,13 +90,13 @@ class RbacV4IntegrityTest {
     @Test
     void crossTenantMoveAndAuditRollBackOnIntegrityViolation() throws Exception {
         UUID a=tenant(), b=tenant(), admin=UUID.randomUUID(), ordinary=UUID.randomUUID(), event=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,a,admin,"TENANT_ADMIN"); role(c,b,ordinary,"ordinary");
             for(String p:new String[]{"TENANT_READ","TENANT_MANAGE","USER_MANAGE"}) permission(c,a,admin,p); c.commit();
         }
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false);
-            execute(c,"INSERT INTO audit_event(audit_id,tenant_id,entity_type,entity_id,action) VALUES (?,?,'ROLE',?,'ROLE_PERMISSIONS_CHANGED')",event,a,admin);
+            execute(c,"INSERT INTO audit_event(audit_id,tenant_id,entity_type,entity_id,action,actor_context,source_module,outcome,correlation_id) VALUES (?,?,'ROLE',?,'ROLE_PERMISSIONS_CHANGED',jsonb_build_object('actorKind','SYSTEM','scope','TENANT'),'identity','SUCCESS',gen_random_uuid()::text)",event,a,admin);
             execute(c,"UPDATE role_permission SET tenant_id=?,role_id=? WHERE tenant_id=? AND role_id=? AND permission_code='USER_MANAGE'",b,ordinary,a,admin);
             assertEquals("23514",assertThrows(SQLException.class,c::commit).getSQLState()); c.rollback();
         }
@@ -101,11 +108,11 @@ class RbacV4IntegrityTest {
     @Test
     void unprivilegedRuntimeCanWritePermittedRowsButCannotBypassTriggers() throws Exception {
         UUID tenant=tenant(), ordinary=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,tenant,ordinary,"ordinary"); permission(c,tenant,ordinary,"PRODUCT_READ"); c.commit();
         }
         String runtime="v4_test_"+UUID.randomUUID().toString().replace("-","");
-        try(var c=db.getConnection(); var s=c.createStatement()) {
+        try(var c=db.open(); var s=c.createStatement()) {
             try {
                 s.execute("CREATE ROLE "+runtime+" NOLOGIN");
                 s.execute("GRANT USAGE ON SCHEMA public TO "+runtime);
@@ -131,11 +138,11 @@ class RbacV4IntegrityTest {
     @Test
     void staleRepeatableReadCannotCommitAfterConcurrentPermissionChange() throws Exception {
         UUID tenant=tenant(), admin=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,tenant,admin,"TENANT_ADMIN");
             for(String p:new String[]{"TENANT_READ","TENANT_MANAGE","USER_MANAGE"}) permission(c,tenant,admin,p); c.commit();
         }
-        try(var first=db.getConnection(); var stale=db.getConnection()) {
+        try(var first=db.open(); var stale=db.open()) {
             first.setAutoCommit(false); stale.setAutoCommit(false); stale.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             try(var s=stale.createStatement(); var r=s.executeQuery("SELECT count(*) FROM role_permission")) { assertTrue(r.next()); }
             execute(first,"DELETE FROM role_permission WHERE tenant_id=? AND role_id=? AND permission_code='TENANT_READ'",tenant,admin);
@@ -149,7 +156,7 @@ class RbacV4IntegrityTest {
     @Test
     void concurrentSqlWritersSerializeAndStaleWriterRollsBack() throws Exception {
         UUID tenant=tenant(), admin=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,tenant,admin,"TENANT_ADMIN");
             for(String p:new String[]{"TENANT_READ","TENANT_MANAGE","USER_MANAGE"}) permission(c,tenant,admin,p); c.commit();
         }
@@ -157,7 +164,7 @@ class RbacV4IntegrityTest {
         var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             var first=pool.submit(() -> {
-                try(var c=db.getConnection()) {
+                try(var c=db.open()) {
                     c.setAutoCommit(false);
                     execute(c,"UPDATE role_permission SET permission_code=permission_code WHERE tenant_id=? AND role_id=? AND permission_code='TENANT_READ'",tenant,admin);
                     locked.countDown();
@@ -167,7 +174,7 @@ class RbacV4IntegrityTest {
             });
             assertTrue(locked.await(3,java.util.concurrent.TimeUnit.SECONDS));
             var second=pool.submit(() -> {
-                try(var c=db.getConnection()) {
+                try(var c=db.open()) {
                     c.setAutoCommit(false); c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                     try(var s=c.createStatement(); var rows=s.executeQuery("SELECT count(*) FROM role_permission")) { assertTrue(rows.next()); }
                     try {
@@ -187,7 +194,7 @@ class RbacV4IntegrityTest {
     @Test
     void concurrentReadCommittedWriterCannotCommitAdditionalAdminPermission() throws Exception {
         UUID tenant=tenant(), admin=UUID.randomUUID();
-        try(var c=db.getConnection()) {
+        try(var c=db.open()) {
             c.setAutoCommit(false); role(c,tenant,admin,"TENANT_ADMIN");
             for(String p:new String[]{"TENANT_READ","TENANT_MANAGE","USER_MANAGE"}) permission(c,tenant,admin,p); c.commit();
         }
@@ -195,7 +202,7 @@ class RbacV4IntegrityTest {
         var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             var first=pool.submit(() -> {
-                try(var c=db.getConnection()) {
+                try(var c=db.open()) {
                     c.setAutoCommit(false);
                     execute(c,"UPDATE role_permission SET permission_code=permission_code WHERE tenant_id=? AND role_id=? AND permission_code='TENANT_READ'",tenant,admin);
                     locked.countDown();
@@ -205,7 +212,7 @@ class RbacV4IntegrityTest {
             });
             assertTrue(locked.await(3,java.util.concurrent.TimeUnit.SECONDS));
             var second=pool.submit(() -> {
-                try(var c=db.getConnection()) {
+                try(var c=db.open()) {
                     c.setAutoCommit(false); c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
                     try { permission(c,tenant,admin,"PRODUCT_READ"); c.commit(); return "COMMITTED"; }
                     catch(SQLException e) { c.rollback(); return e.getSQLState(); }
@@ -221,7 +228,7 @@ class RbacV4IntegrityTest {
 
     private UUID tenant() throws Exception {
         UUID id=UUID.randomUUID();
-        try(var c=db.getConnection()) { execute(c,"INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES (?,?,?,?)",id,"v4-"+id,"Test","Test"); }
+        try(var c=db.open()) { execute(c,"INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES (?,?,?,?)",id,"v4-"+id,"Test","Test"); }
         return id;
     }
     private void role(Connection c,UUID tenant,UUID role,String code) throws SQLException {
@@ -231,13 +238,13 @@ class RbacV4IntegrityTest {
         execute(c,"INSERT INTO role_permission(tenant_id,role_id,permission_code) VALUES (?,?,?)",tenant,role,permission);
     }
     private void reject(String sql,UUID id) throws Exception {
-        try(var c=db.getConnection()) { assertEquals("23514",assertThrows(SQLException.class,() -> execute(c,sql,id)).getSQLState()); }
+        try(var c=db.open()) { assertEquals("23514",assertThrows(SQLException.class,() -> execute(c,sql,id)).getSQLState()); }
     }
     private void execute(Connection c,String sql,Object... args) throws SQLException {
         try(var s=c.prepareStatement(sql)) { for(int i=0;i<args.length;i++) s.setObject(i+1,args[i]); s.executeUpdate(); }
     }
     private int count(String sql,Object... args) throws SQLException {
-        try(var c=db.getConnection(); var s=c.prepareStatement(sql)) {
+        try(var c=db.open(); var s=c.prepareStatement(sql)) {
             for(int i=0;i<args.length;i++) s.setObject(i+1,args[i]);
             try(var r=s.executeQuery()) { r.next(); return r.getInt(1); }
         }

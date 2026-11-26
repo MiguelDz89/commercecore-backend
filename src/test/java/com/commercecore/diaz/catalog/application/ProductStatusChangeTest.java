@@ -41,6 +41,15 @@ class ProductStatusChangeTest {
     }
 
     @Test
+    void normalizesAndLimitsReasonsForAllTargets() {
+        String reason = "á".repeat(500);
+        assertEquals(reason, new ProductStatusChange(Product.Status.ARCHIVED,
+                " \t" + reason + "\n ", List.of(item())).reason());
+        assertThrows(IllegalArgumentException.class, () ->
+                new ProductStatusChange(Product.Status.ACTIVE, reason + "a", List.of(item())));
+    }
+
+    @Test
     void rejectsNullOrEmptyItems() {
         assertThrows(IllegalArgumentException.class,
                 () -> new ProductStatusChange(Product.Status.ACTIVE, null, null));

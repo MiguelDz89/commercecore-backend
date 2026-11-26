@@ -1,5 +1,7 @@
 package com.commercecore.diaz.identity;
 
+import com.commercecore.diaz.catalog.application.CatalogBatchLimits;
+import com.commercecore.diaz.catalog.application.CatalogSettingsInitialization;
 import com.commercecore.diaz.identity.application.PlatformAuthorization;
 import com.commercecore.diaz.identity.application.AccountProvisioning;
 import io.quarkus.security.Authenticated;
@@ -25,6 +27,7 @@ public class SecurityProbe {
     @Inject MembershipAdministration memberships;
     @Inject TenantRoleAdministration roles;
     @Inject TenantOnboarding onboarding;
+    @Inject CatalogSettingsInitialization catalogSettings;
     @Inject com.commercecore.diaz.tenant.application.TenantCreation tenantCreation;
     @Inject com.commercecore.diaz.tenant.application.port.TenantRepository tenantRepository;
     @Inject com.commercecore.diaz.identity.application.IdentityOnboarding identityOnboarding;
@@ -133,6 +136,7 @@ public class SecurityProbe {
                 prepared[0]=identityOnboarding.prepare(account);
                 created[0]=tenantCreation.create(slug,"Empresa","Empresa","PEN","UTC");
                 if (outcome.equals("rollback")) throw new IllegalStateException("intentional rollback");
+                catalogSettings.initialize(created[0].tenantId(), false, CatalogBatchLimits.defaults());
                 var evidence=identityOnboarding.bootstrap(created[0],prepared[0],java.util.Set.of());
                 var audit=onboardingAudit.recordCreation(created[0].tenantId(),prepared[0].actorAccountId());
                 onboardingGuard.complete(evidence,audit);

@@ -2,13 +2,17 @@ package com.commercecore.diaz.identity.infrastructure.persistence;
 
 import com.commercecore.diaz.audit.application.TenantAuditEvent;
 import com.commercecore.diaz.audit.application.TenantAuditRecorder;
+import com.commercecore.diaz.audit.support.P1AuditDatabaseResource;
+import com.commercecore.diaz.audit.support.P1AuditFixtures;
+import com.commercecore.diaz.audit.support.P1AuditTestProfile;
 import com.commercecore.diaz.identity.application.AccountProvisioningService;
 import com.commercecore.diaz.identity.application.CurrentActor;
 import com.commercecore.diaz.identity.application.port.LocalAccountStore;
 import com.commercecore.diaz.identity.domain.ActorId;
 import io.quarkus.narayana.jta.QuarkusTransaction;
-import io.quarkus.test.TestTransaction;
+import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -23,13 +27,15 @@ import static com.commercecore.diaz.audit.application.TenantAuditEvent.Action.RO
 import static com.commercecore.diaz.audit.application.TenantAuditEvent.EntityType.MEMBERSHIP;
 
 @QuarkusTest
+@TestProfile(P1AuditTestProfile.class)
+@QuarkusTestResource(value = P1AuditDatabaseResource.class, restrictToAnnotatedClass = true)
 class AccountAuditPersistenceTest {
     @Inject DataSource dataSource;
+    @Inject P1AuditFixtures fixtures;
     @Inject LocalAccountStore accounts;
     @Inject TenantAuditRecorder audit;
 
     @Test
-    @TestTransaction
     void provisionIsIdempotentDoesNotAssignMembershipAndDoesNotReactivateDisabledAccount() throws SQLException {
         ActorId actor = actor();
         var service = service(actor);
@@ -66,14 +72,14 @@ class AccountAuditPersistenceTest {
     }
 
     @Test
-    @TestTransaction
     void auditStoresActorTenantAndRelatedEntityInCallerTransaction() throws SQLException {
         UUID tenant = createTenant();
         UUID actorId = service(actor()).provisionCurrentActor();
         UUID entity = UUID.randomUUID();
         UUID related = UUID.randomUUID();
         UUID correlation = UUID.randomUUID();
-        audit.record(new TenantAuditEvent(tenant, actorId, MEMBERSHIP, entity, ROLE_ASSIGNED, related, correlation));
+        QuarkusTransaction.requiringNew().run(() ->
+                audit.record(new TenantAuditEvent(tenant, actorId, MEMBERSHIP, entity, ROLE_ASSIGNED, related, correlation)));
         assertEquals(1, count("""
                 SELECT count(*) FROM audit_event WHERE tenant_id = ? AND actor_user_id = ? AND entity_id = ?
                   AND action = 'ROLE_ASSIGNED' AND after_data ->> 'relatedEntityId' = ? AND correlation_id = ?
@@ -81,14 +87,13 @@ class AccountAuditPersistenceTest {
     }
 
     @Test
-    @TestTransaction
     void auditStoresPermissionSnapshotsInTheSameTransaction() throws SQLException {
         UUID tenant = createTenant();
         UUID actorId = service(actor()).provisionCurrentActor();
         UUID role = UUID.randomUUID();
-        audit.record(new TenantAuditEvent(tenant, actorId, TenantAuditEvent.EntityType.ROLE, role,
+        QuarkusTransaction.requiringNew().run(() -> audit.record(new TenantAuditEvent(tenant, actorId, TenantAuditEvent.EntityType.ROLE, role,
                 TenantAuditEvent.Action.ROLE_PERMISSIONS_CHANGED, null, null,
-                java.util.Set.of("PRODUCT_READ"), java.util.Set.of("PRODUCT_UPDATE")));
+                java.util.Set.of("PRODUCT_READ"), java.util.Set.of("PRODUCT_UPDATE"))));
         assertEquals(1, count("""
                 SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=?
                   AND before_data->'permissions' @> '["PRODUCT_READ"]'::jsonb
@@ -101,11 +106,25 @@ class AccountAuditPersistenceTest {
         UUID tenant = QuarkusTransaction.requiringNew().call(this::createTenant);
         ActorId actor = actor();
         UUID entity = UUID.randomUUID();
-        assertThrows(IllegalStateException.class, () -> QuarkusTransaction.requiringNew().run(() -> {
+        var intentional = new IllegalStateException("simulate failure after audit");
+        var failure = assertThrows(IllegalStateException.class, () -> QuarkusTransaction.requiringNew().call(() -> {
             UUID id = service(actor).provisionCurrentActor();
             audit.record(new TenantAuditEvent(tenant, id, MEMBERSHIP, entity, ROLE_ASSIGNED, null, null));
-            throw new IllegalStateException("simulate failure after audit");
+            try (var connection = dataSource.getConnection();
+                 var statement = connection.prepareStatement("""
+                         SELECT count(entity_id) FROM audit_event
+                         WHERE tenant_id=? AND entity_id=? AND action='ROLE_ASSIGNED'
+                         """)) {
+                statement.setObject(1, tenant);
+                statement.setObject(2, entity);
+                try (var rows = statement.executeQuery()) {
+                    assertTrue(rows.next());
+                    assertEquals(1, rows.getInt(1));
+                }
+            }
+            throw intentional;
         }));
+        assertSame(intentional, failure);
         assertEquals(0, QuarkusTransaction.requiringNew().call(() -> count(
                 "SELECT count(*) FROM user_account WHERE oidc_issuer = ? AND oidc_subject = ?", actor.issuer(), actor.subject())));
         assertEquals(0, QuarkusTransaction.requiringNew().call(() -> count(
@@ -143,14 +162,14 @@ class AccountAuditPersistenceTest {
     }
 
     private void exec(String sql, Object... values) throws SQLException {
-        try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement(sql)) {
+        try (var connection = fixtures.open(); var statement = connection.prepareStatement(sql)) {
             for (int i = 0; i < values.length; i++) statement.setObject(i + 1, values[i]);
             statement.executeUpdate();
         }
     }
 
     private int count(String sql, Object... values) throws SQLException {
-        try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement(sql)) {
+        try (var connection = fixtures.open(); var statement = connection.prepareStatement(sql)) {
             for (int i = 0; i < values.length; i++) statement.setObject(i + 1, values[i]);
             try (var rows = statement.executeQuery()) { rows.next(); return rows.getInt(1); }
         }

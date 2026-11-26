@@ -1,5 +1,10 @@
 package com.commercecore.diaz.identity.infrastructure.persistence;
 
+import com.commercecore.diaz.audit.support.P1AuditDatabaseResource;
+import com.commercecore.diaz.audit.support.P1AuditFixtures;
+import com.commercecore.diaz.audit.support.P1AuditTestProfile;
+import io.quarkus.test.common.QuarkusTestResource;
+import io.quarkus.test.junit.TestProfile;
 import com.commercecore.diaz.audit.application.TenantAuditRecorder;
 import com.commercecore.diaz.identity.application.*;
 import com.commercecore.diaz.identity.application.port.MembershipStore;
@@ -25,6 +30,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
+@TestProfile(P1AuditTestProfile.class)
+@QuarkusTestResource(value = P1AuditDatabaseResource.class, restrictToAnnotatedClass = true)
 class MembershipAdministrationPersistenceTest {
     @Inject DataSource db;
     @Inject MembershipStore store;
@@ -98,11 +105,12 @@ class MembershipAdministrationPersistenceTest {
 
     @Test @TestTransaction
     void disabledMissingAndProtectedAccountsAreDenied() {
-        Fixture f = fixture(); var admin = service(f.actor(), audit, tenants);
+        Fixture f = QuarkusTransaction.requiringNew().call(this::fixture);
+        var admin = service(f.actor(), audit, tenants);
         assertThrows(MembershipConflictException.class, () -> admin.invite(f.tenant(), UUID.randomUUID()));
-        execute("UPDATE user_account SET status='DISABLED' WHERE user_id=?", f.user());
+        setAccountStatus(f.user(), "DISABLED");
         assertThrows(MembershipConflictException.class, () -> admin.invite(f.tenant(), f.user()));
-        execute("UPDATE user_account SET status='ACTIVE' WHERE user_id=?", f.user());
+        setAccountStatus(f.user(), "ACTIVE");
         var member = admin.invite(f.tenant(), f.user());
         execute("INSERT INTO membership_role(tenant_id,membership_id,role_id) SELECT ?,?,role_id FROM app_role WHERE tenant_id=? AND code='TENANT_ADMIN'", f.tenant(), member.id(), f.tenant());
         assertThrows(SecurityException.class, () -> service(f.invited(), audit, tenants).accept(f.tenant(), member.id()));
@@ -167,7 +175,8 @@ class MembershipAdministrationPersistenceTest {
 
     @Test @TestTransaction
     void roleOperationsRejectCrossTenantAndInactiveTenantAndAccount() {
-        Fixture f=fixture(); UUID tenantB=createTenant("ACTIVE"), roleB=UUID.randomUUID(), memberB=UUID.randomUUID();
+        Fixture f=QuarkusTransaction.requiringNew().call(this::fixture);
+        UUID tenantB=createTenant("ACTIVE"), roleB=UUID.randomUUID(), memberB=UUID.randomUUID();
         execute("INSERT INTO app_role(role_id,tenant_id,code,name) VALUES (?,?,'reader','Reader')",roleB,tenantB);
         execute("INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES (?,?,?,'ACTIVE')",memberB,tenantB,f.user());
         var admin=roleService(f.actor(),false);
@@ -180,7 +189,7 @@ class MembershipAdministrationPersistenceTest {
         var platform=roleService(f.actor(),true);
         assertThrows(MembershipConflictException.class, () -> platform.designateAdmin(f.tenant(),member));
         execute("UPDATE tenant_membership SET status='ACTIVE' WHERE membership_id=?",member);
-        execute("UPDATE user_account SET status='DISABLED' WHERE user_id=?",f.user());
+        setAccountStatus(f.user(), "DISABLED");
         assertThrows(MembershipConflictException.class, () -> platform.designateAdmin(f.tenant(),member));
         for (String status:java.util.List.of("SUSPENDED","CLOSED")) {
             execute("UPDATE tenant SET status=? WHERE tenant_id=?",status,f.tenant());
@@ -442,6 +451,18 @@ class MembershipAdministrationPersistenceTest {
         execute("INSERT INTO tenant(tenant_id,slug,legal_name,display_name,status) VALUES (?,?,?,?,?)", id, "test-" + id, "Test", "Test", status);
         return id;
     }
+    @Inject P1AuditFixtures fixtures;
+
+    private void setAccountStatus(UUID account, String status) {
+        try (var c = fixtures.open(); var statement = c.prepareStatement("UPDATE user_account SET status=? WHERE user_id=?")) {
+            statement.setString(1, status);
+            statement.setObject(2, account);
+            assertEquals(1, statement.executeUpdate());
+        } catch (SQLException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     private void execute(String sql, Object... args) {
         try (var c = db.getConnection(); var s = c.prepareStatement(sql)) {
             for (int i=0; i<args.length; i++) s.setObject(i+1,args[i]); s.executeUpdate();

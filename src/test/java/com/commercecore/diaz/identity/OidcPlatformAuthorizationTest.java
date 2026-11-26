@@ -1,5 +1,7 @@
 package com.commercecore.diaz.identity;
 
+import com.commercecore.diaz.catalog.application.CatalogBatchLimits;
+import com.commercecore.diaz.catalog.application.CatalogSettingsQuery;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -10,6 +12,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -18,25 +23,31 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import java.util.Base64;
 import java.util.UUID;
 import jakarta.inject.Inject;
-import javax.sql.DataSource;
+import com.commercecore.diaz.audit.support.P1AuditDatabaseResource;
+import com.commercecore.diaz.audit.support.P1AuditFixtures;
+import com.commercecore.diaz.audit.support.P1AuditTestProfile;
+import io.quarkus.test.junit.TestProfile;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.is;
 
 @QuarkusTest
+@TestProfile(P1AuditTestProfile.class)
+@QuarkusTestResource(value = P1AuditDatabaseResource.class, restrictToAnnotatedClass = true)
 @QuarkusTestResource(value = KeycloakRealmResource.class, restrictToAnnotatedClass = true)
 class OidcPlatformAuthorizationTest {
     @ConfigProperty(name = "quarkus.oidc.auth-server-url") String issuer;
-    @Inject DataSource dataSource;
+    @Inject P1AuditFixtures fixtures;
+    @Inject CatalogSettingsQuery catalogSettings;
 
     @Test
     void verifiedActorProvisionsOnlyItsOwnAccount() throws Exception {
         String path = "/test-only-platform-authorization/account";
         given().when().get(path).then().statusCode(401);
-        String accessToken = token(KeycloakRealmResource.MEMBER, "commercecore-api");
+        String accessToken = token(KeycloakRealmResource.PROVISION_ONLY, "commercecore-api");
         String first = given().auth().oauth2(accessToken).when().get(path).then().statusCode(200).extract().asString();
         String second = given().auth().oauth2(accessToken).when().get(path).then().statusCode(200).extract().asString();
         assertEquals(first, second);
-        try (var connection = dataSource.getConnection();
+        try (var connection = fixtures.open();
              var query = connection.prepareStatement("SELECT count(*) FROM tenant_membership WHERE user_id = ?")) {
             query.setObject(1, UUID.fromString(first));
             try (var row = query.executeQuery()) { assertTrue(row.next()); assertEquals(0, row.getInt(1)); }
@@ -49,7 +60,7 @@ class OidcPlatformAuthorizationTest {
         UUID user = UUID.fromString(given().auth().oauth2(token).get("/test-only-platform-authorization/account")
                 .then().statusCode(200).extract().asString());
         UUID tenant = UUID.randomUUID(); UUID membership = UUID.randomUUID();
-        try (var c = dataSource.getConnection()) {
+        try (var c = fixtures.open()) {
             try (var s = c.prepareStatement("INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES (?,?,?,?)")) {
                 s.setObject(1, tenant); s.setString(2, "oidc-" + tenant); s.setString(3, "Test"); s.setString(4, "Test"); s.executeUpdate();
             }
@@ -60,11 +71,7 @@ class OidcPlatformAuthorizationTest {
         String path = "/test-only-platform-authorization/membership/" + tenant + "/" + membership + "/accept";
         given().post(path).then().statusCode(401);
         given().auth().oauth2(token).post(path).then().statusCode(200).body(is("ACTIVE"));
-        try (var c = dataSource.getConnection()) {
-            try (var s = c.prepareStatement("DELETE FROM audit_event WHERE tenant_id=?")) { s.setObject(1, tenant); s.executeUpdate(); }
-            try (var s = c.prepareStatement("DELETE FROM tenant_membership WHERE tenant_id=?")) { s.setObject(1, tenant); s.executeUpdate(); }
-            try (var s = c.prepareStatement("DELETE FROM tenant WHERE tenant_id=?")) { s.setObject(1, tenant); s.executeUpdate(); }
-        }
+        // The candidate test container owns the committed audit history and its tenant.
     }
 
     @Test
@@ -77,7 +84,7 @@ class OidcPlatformAuthorizationTest {
         String function = "test_audit_failure_" + suffix;
         String trigger = "test_audit_trigger_" + suffix;
         try {
-            try (var c = dataSource.getConnection()) {
+            try (var c = fixtures.open()) {
                 try (var s = c.prepareStatement("INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES (?,?,?,?)")) {
                     s.setObject(1, tenant); s.setString(2, "audit-" + tenant); s.setString(3, "Test"); s.setString(4, "Test"); s.executeUpdate();
                 }
@@ -91,7 +98,7 @@ class OidcPlatformAuthorizationTest {
             }
             String path = "/test-only-platform-authorization/membership/" + tenant + "/" + membership + "/accept";
             given().auth().oauth2(token).post(path).then().statusCode(500);
-            try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
+            try (var c = fixtures.open(); var s = c.prepareStatement("""
                     SELECT status, (SELECT count(*) FROM audit_event WHERE tenant_id=?)
                     FROM tenant_membership WHERE tenant_id=? AND membership_id=?
                     """)) {
@@ -101,7 +108,7 @@ class OidcPlatformAuthorizationTest {
                 }
             }
         } finally {
-            try (var c = dataSource.getConnection()) {
+            try (var c = fixtures.open()) {
                 try (var s = c.createStatement()) {
                     s.execute("DROP TRIGGER IF EXISTS " + trigger + " ON audit_event");
                     s.execute("DROP FUNCTION IF EXISTS " + function + "()");
@@ -120,7 +127,7 @@ class OidcPlatformAuthorizationTest {
         UUID tenant=UUID.randomUUID(), member=UUID.randomUUID(), manager=UUID.randomUUID(), commercial=UUID.randomUUID(), role=UUID.randomUUID();
         String suffix=tenant.toString().replace("-", ""), function="test_role_failure_"+suffix, trigger="test_role_trigger_"+suffix;
         try {
-            try(var c=dataSource.getConnection(); var s=c.createStatement()) {
+            try(var c=fixtures.open(); var s=c.createStatement()) {
                 c.setAutoCommit(false);
                 s.execute("INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES ('"+tenant+"','role-"+tenant+"','Test','Test')");
                 s.execute("INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES ('"+member+"','"+tenant+"','"+user+"','ACTIVE')");
@@ -132,12 +139,12 @@ class OidcPlatformAuthorizationTest {
                 c.commit();
             }
             given().auth().oauth2(token).post("/test-only-platform-authorization/role/"+tenant+"/"+role+"/clear").then().statusCode(500);
-            try(var c=dataSource.getConnection(); var s=c.prepareStatement("SELECT count(*) FROM role_permission WHERE tenant_id=? AND role_id=? AND permission_code='PRODUCT_READ'")) {
+            try(var c=fixtures.open(); var s=c.prepareStatement("SELECT count(*) FROM role_permission WHERE tenant_id=? AND role_id=? AND permission_code='PRODUCT_READ'")) {
                 s.setObject(1,tenant); s.setObject(2,role);
                 try(var rows=s.executeQuery()) { assertTrue(rows.next()); assertEquals(1,rows.getInt(1)); }
             }
         } finally {
-            try(var c=dataSource.getConnection(); var s=c.createStatement()) {
+            try(var c=fixtures.open(); var s=c.createStatement()) {
                 s.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event"); s.execute("DROP FUNCTION IF EXISTS "+function+"()");
                 s.execute("DELETE FROM membership_role WHERE tenant_id='"+tenant+"'");
                 s.execute("DELETE FROM role_permission WHERE tenant_id='"+tenant+"' AND role_id IN (SELECT role_id FROM app_role WHERE tenant_id='"+tenant+"' AND code<>'TENANT_ADMIN')");
@@ -163,7 +170,7 @@ class OidcPlatformAuthorizationTest {
         UUID tenant=UUID.randomUUID(), first=UUID.randomUUID(), target=UUID.randomUUID(), managerMember=UUID.randomUUID();
         UUID protectedRole=UUID.randomUUID();
         try {
-            try (var c=dataSource.getConnection(); var s=c.createStatement()) {
+            try (var c=fixtures.open(); var s=c.createStatement()) {
                 c.setAutoCommit(false);
                 s.execute("INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES ('"+tenant+"','platform-"+tenant+"','Test','Test')");
                 s.execute("INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES ('"+first+"','"+tenant+"','"+firstUser+"','ACTIVE'),('"+target+"','"+tenant+"','"+targetUser+"','ACTIVE'),('"+managerMember+"','"+tenant+"','"+managerUser+"','ACTIVE')");
@@ -180,13 +187,13 @@ class OidcPlatformAuthorizationTest {
             given().auth().oauth2(manager).post(base+first+"/remove").then().statusCode(403);
             given().auth().oauth2(otherClient).post(base+target+"/designate").then().statusCode(403);
             given().auth().oauth2(otherClient).post(base+first+"/remove").then().statusCode(403);
-            try (var c=dataSource.getConnection(); var s=c.prepareStatement("UPDATE tenant_membership SET status='SUSPENDED' WHERE tenant_id=? AND membership_id=?")) {
+            try (var c=fixtures.open(); var s=c.prepareStatement("UPDATE tenant_membership SET status='SUSPENDED' WHERE tenant_id=? AND membership_id=?")) {
                 s.setObject(1,tenant); s.setObject(2,managerMember); s.executeUpdate();
             }
             given().auth().oauth2(platform).post(base+target+"/designate").then().statusCode(204);
             given().auth().oauth2(platform).post(base+first+"/remove").then().statusCode(204);
             given().auth().oauth2(platform).post(base+target+"/remove").then().statusCode(409);
-            try(var c=dataSource.getConnection(); var s=c.prepareStatement("""
+            try(var c=fixtures.open(); var s=c.prepareStatement("""
                     SELECT (SELECT count(*) FROM membership_role WHERE tenant_id=? AND role_id=?),
                            (SELECT count(*) FROM audit_event WHERE tenant_id=? AND actor_user_id=? AND action IN ('ROLE_ASSIGNED','ROLE_REVOKED'))
                     """)) {
@@ -194,8 +201,7 @@ class OidcPlatformAuthorizationTest {
                 try(var rows=s.executeQuery()) { assertTrue(rows.next()); assertEquals(2,rows.getInt(1)); assertEquals(2,rows.getInt(2)); }
             }
         } finally {
-            try(var c=dataSource.getConnection(); var s=c.createStatement()) {
-                s.execute("DELETE FROM audit_event WHERE tenant_id='"+tenant+"'");
+            try(var c=fixtures.open(); var s=c.createStatement()) {
                 s.execute("DELETE FROM membership_role WHERE tenant_id='"+tenant+"'");
                 s.execute("DELETE FROM role_permission WHERE tenant_id='"+tenant+"' AND role_id IN (SELECT role_id FROM app_role WHERE tenant_id='"+tenant+"' AND code<>'TENANT_ADMIN')");
                 s.execute("DELETE FROM tenant_membership WHERE tenant_id='"+tenant+"'");
@@ -214,7 +220,7 @@ class OidcPlatformAuthorizationTest {
         String admin=token(KeycloakRealmResource.ADMIN,"commercecore-api");
         provision(admin);
         UUID target=provision(token(KeycloakRealmResource.ONBOARD_TARGET,"commercecore-api"));
-        for (String scenario : java.util.List.of("repository","direct","noaudit","premature","double","other-tenant")) {
+        for (String scenario : java.util.List.of("repository","direct","noaudit","premature","double","other-tenant","no-settings")) {
             String slug="integrity-"+UUID.randomUUID();
             given().auth().oauth2(admin).post("/test-only-platform-authorization/integrity/"+scenario+"/"+slug+"/"+target)
                     .then().statusCode(scenario.equals("direct") || scenario.equals("noaudit") ? 500 : 403);
@@ -261,7 +267,8 @@ class OidcPlatformAuthorizationTest {
             given().auth().oauth2(t).contentType("application/json").body(request).post(path).then().statusCode(403);
         UUID id=UUID.fromString(given().auth().oauth2(admin).contentType("application/json").body(request).post(path)
                 .then().statusCode(201).extract().path("tenantId"));
-        assertEquals(1,sqlCount("SELECT count(*) FROM tenant WHERE tenant_id=? AND fractional_quantities_enabled",id));
+        assertEquals(new CatalogSettingsQuery.Settings(true, CatalogBatchLimits.defaults(), false, 0),
+                catalogSettings.findSettings(id).orElseThrow());
         assertEquals(1,sqlCount("SELECT count(*) FROM tenant WHERE tenant_id=?",id));
         var duplicate=given().auth().oauth2(admin).contentType("application/json").body(request).post(path);
         duplicate.then().statusCode(409).contentType("application/problem+json");
@@ -285,6 +292,398 @@ class OidcPlatformAuthorizationTest {
     }
 
     @Test
+    void onboardingInitializesIndependentCatalogSettingsAndRejectsInvalidLimits() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        provision(admin);
+        UUID target = provision(token(KeycloakRealmResource.ONBOARD_TARGET, "commercecore-api"));
+        String path = "/api/v1/platform/tenants";
+        var body = new java.util.HashMap<String,Object>();
+        body.put("slug", "settings-default-" + UUID.randomUUID());
+        body.put("legalName", "Legal");
+        body.put("displayName", "Empresa");
+        body.put("timeZone", "UTC");
+        body.put("initialAdministratorAccountId", target);
+        body.put("commercialProfiles", java.util.List.of());
+        UUID defaults = UUID.fromString(given().auth().oauth2(admin).contentType("application/json").body(body)
+                .post(path).then().statusCode(201).extract().path("tenantId"));
+
+        body.put("slug", "settings-custom-" + UUID.randomUUID());
+        body.put("fractionalQuantitiesEnabled", true);
+        body.put("maxBatchStatusChanges", 1);
+        body.put("maxBatchPublish", 51);
+        body.put("maxBatchUnpublish", 141);
+        body.put("maxBatchRepublish", Integer.MAX_VALUE);
+        UUID custom = UUID.fromString(given().auth().oauth2(admin).contentType("application/json").body(body)
+                .post(path).then().statusCode(201).extract().path("tenantId"));
+        assertEquals(new CatalogSettingsQuery.Settings(false, CatalogBatchLimits.defaults(), false, 0),
+                catalogSettings.findSettings(defaults).orElseThrow());
+        assertEquals(new CatalogSettingsQuery.Settings(true, new CatalogBatchLimits(1, 51, 141, Integer.MAX_VALUE), false, 0),
+                catalogSettings.findSettings(custom).orElseThrow());
+        assertTrue(catalogSettings.findSettings(UUID.randomUUID()).isEmpty());
+
+        String slug = "settings-invalid-" + UUID.randomUUID();
+        body.put("slug", slug);
+        for (Object invalid : java.util.Arrays.asList(0, -1, 1.5, "100", true, 2147483648L, null)) {
+            body.put("maxBatchPublish", invalid);
+            given().auth().oauth2(admin).contentType("application/json").body(body)
+                    .post(path).then().statusCode(400);
+        }
+        assertEquals(0, sqlCount("SELECT count(*) FROM tenant WHERE slug=?", slug));
+    }
+
+    @Test
+    void catalogSettingsFailureRollsBackTenantOnboarding() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        provision(admin);
+        UUID target = provision(token(KeycloakRealmResource.ONBOARD_TARGET, "commercecore-api"));
+        String slug = "settings-fail-" + UUID.randomUUID();
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String function = "settings_fail_" + suffix, trigger = "settings_guard_" + suffix;
+        try {
+            try (var c = fixtures.open(); var st = c.createStatement()) {
+                st.execute("CREATE FUNCTION " + function + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                        + "IF EXISTS (SELECT 1 FROM tenant WHERE tenant_id=NEW.tenant_id AND slug='" + slug + "') "
+                        + "THEN RAISE EXCEPTION 'Catalog settings test failure'; END IF; RETURN NEW; END $$");
+                st.execute("CREATE CONSTRAINT TRIGGER " + trigger + " AFTER INSERT ON tenant_catalog_settings "
+                        + "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION " + function + "()");
+            }
+            String[] tables = {"tenant", "tenant_catalog_settings", "tenant_membership", "app_role",
+                    "role_permission", "membership_role", "audit_event"};
+            var counts = new int[tables.length];
+            for (int i = 0; i < tables.length; i++) counts[i] = sqlCount("SELECT count(*) FROM " + tables[i]);
+
+            var body = java.util.Map.of("slug", slug, "legalName", "Legal", "displayName", "Empresa",
+                    "timeZone", "UTC", "initialAdministratorAccountId", target, "commercialProfiles", java.util.List.of());
+            var response = given().auth().oauth2(admin).contentType("application/json").body(body)
+                    .post("/api/v1/platform/tenants");
+            response.then().statusCode(500).contentType("application/problem+json");
+            assertFalse(response.asString().contains("Catalog settings test failure"));
+            assertEquals(0, sqlCount("SELECT count(*) FROM tenant WHERE slug=?", slug));
+            for (int i = 0; i < tables.length; i++) assertEquals(counts[i], sqlCount("SELECT count(*) FROM " + tables[i]), tables[i]);
+        } finally {
+            try (var c = fixtures.open(); var st = c.createStatement()) {
+                st.execute("DROP TRIGGER IF EXISTS " + trigger + " ON tenant_catalog_settings");
+                st.execute("DROP FUNCTION IF EXISTS " + function + "()");
+            }
+        }
+    }
+
+    @Test
+    void catalogSettingsAuthorizationSeparatesReadAndAdministratorUpdate() throws Exception {
+        var tenant = settingsFixture();
+        var foreign = settingsFixture();
+        String operator = token(KeycloakRealmResource.MEMBER, "commercecore-api");
+        UUID operatorAccount = provision(operator);
+
+        assertEquals(2, sqlCount("""
+                SELECT count(*) FROM permission WHERE permission_code IN ('CATALOG_SETTINGS_READ','CATALOG_SETTINGS_UPDATE')
+                """));
+        assertEquals(0, sqlCount("""
+                SELECT count(*) FROM role_permission WHERE tenant_id=?
+                AND permission_code IN ('CATALOG_SETTINGS_READ','CATALOG_SETTINGS_UPDATE')
+                """, tenant.id()));
+        assertEquals(3, sqlCount("""
+                SELECT count(*) FROM role_permission p JOIN app_role r USING (tenant_id,role_id)
+                WHERE tenant_id=? AND r.code='TENANT_ADMIN'
+                """, tenant.id()));
+
+        assertStatusProblem(given().get(tenant.path()), 401)
+                .header("WWW-Authenticate", org.hamcrest.Matchers.startsWith("Bearer"));
+        assertStatusProblem(given().auth().oauth2("invalid").contentType("application/json").body(settingsPatch(0, 101))
+                .patch(tenant.path()), 401)
+                .header("WWW-Authenticate", org.hamcrest.Matchers.startsWith("Bearer"));
+        assertSettingsDenied(given().auth().oauth2(tenant.token()).get(tenant.path()));
+        assertSettingsDenied(patchSettings(tenant, tenant.token(), settingsPatch(0, 101)));
+        String malformed = "/api/v1/tenants/1-1-1-1-1/catalog-settings";
+        assertSettingsProblem(given().auth().oauth2(tenant.token()).get(malformed), 400);
+        assertSettingsProblem(given().auth().oauth2(tenant.token()).contentType("application/json")
+                .body(settingsPatch(0, 101)).patch(malformed), 400);
+
+        addStatusMembership(tenant.id(), operatorAccount, true);
+        grantSettingsPermission(tenant, "CATALOG_SETTINGS_READ");
+        given().auth().oauth2(operator).get(tenant.path()).then().statusCode(200)
+                .body("maxBatchPublish", is(100)).body("version", is(0));
+        assertSettingsDenied(patchSettings(tenant, tenant.token(), settingsPatch(0, 101)));
+        grantSettingsPermission(tenant, "CATALOG_SETTINGS_UPDATE");
+        try (var holder = fixtures.open()) {
+            holdCatalogLock(holder, tenant.id());
+            assertSettingsDenied(patchSettings(tenant, operator, settingsPatch(0, 101)));
+            holder.rollback();
+        }
+        for (String path : java.util.List.of(foreign.path(), settingsPath(UUID.randomUUID()))) {
+            assertSettingsDenied(given().auth().oauth2(operator).get(path));
+            assertSettingsDenied(given().auth().oauth2(tenant.token()).contentType("application/json")
+                    .body(settingsPatch(0, 101)).patch(path));
+        }
+
+        try {
+            setSettingsAccountStatus(tenant, "DISABLED");
+            assertSettingsDenied(given().auth().oauth2(tenant.token()).get(tenant.path()));
+            assertSettingsDenied(patchSettings(tenant, tenant.token(), settingsPatch(0, 101)));
+        } finally {
+            setSettingsAccountStatus(tenant, "ACTIVE");
+        }
+        for (String status : java.util.List.of("SUSPENDED", "CLOSED")) {
+            setTenantStatus(tenant.id(), status);
+            assertSettingsDenied(given().auth().oauth2(tenant.token()).get(tenant.path()));
+            assertSettingsDenied(patchSettings(tenant, tenant.token(), settingsPatch(0, 101)));
+        }
+        assertEquals(0, settingsAuditCount(tenant));
+        assertEquals(0, settingsAuditCount(foreign));
+        assertEquals(0L, catalogSettings.findSettings(tenant.id()).orElseThrow().version());
+    }
+
+    @Test
+    void catalogSettingsPatchUpdatesOnlyRequestedLimitsWithVersionedAudit() throws Exception {
+        var tenant = settingsFixture();
+        grantSettingsPermission(tenant, "CATALOG_SETTINGS_UPDATE");
+        var first = new ObjectMapper().readTree(patchSettings(tenant, tenant.token(), """
+                {"version":0,"reason":"  Ajuste de ventas  ","maxBatchPublish":171}
+                """).then().statusCode(200).extract().asString());
+        assertEquals(java.util.Set.of("correlationId"), fields(first));
+        var correlation = UUID.fromString(first.path("correlationId").asText());
+        assertSettingsDenied(given().auth().oauth2(tenant.token()).get(tenant.path()));
+        assertEquals(1, sqlCount("""
+                SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND actor_user_id=?
+                AND entity_type='CATALOG_SETTINGS' AND action='CATALOG_SETTINGS_UPDATED' AND correlation_id=?
+                AND before_data->>'maxBatchPublish'='100' AND before_data->>'version'='0'
+                AND after_data->>'maxBatchPublish'='171' AND after_data->>'version'='1'
+                AND after_data->>'reason'='Ajuste de ventas'
+                """, tenant.id(), tenant.id(), tenant.actor(), correlation.toString()));
+        assertEquals(new CatalogSettingsQuery.Settings(false, new CatalogBatchLimits(100, 171, 100, 100), false, 1),
+                catalogSettings.findSettings(tenant.id()).orElseThrow());
+        grantSettingsPermission(tenant, "CATALOG_SETTINGS_READ");
+
+        var second = new ObjectMapper().readTree(patchSettings(tenant, tenant.token(), """
+                {"version":1,"reason":"Revisión general","maxBatchStatusChanges":1,"maxBatchUnpublish":345,
+                 "maxBatchRepublish":2147483647}
+                """).then().statusCode(200).extract().asString());
+        assertEquals(java.util.Set.of("correlationId"), fields(second));
+        assertFalse(correlation.equals(UUID.fromString(second.path("correlationId").asText())));
+        given().auth().oauth2(tenant.token()).get(tenant.path()).then().statusCode(200)
+                .body("maxBatchStatusChanges", is(1)).body("maxBatchPublish", is(171))
+                .body("maxBatchUnpublish", is(345)).body("maxBatchRepublish", is(Integer.MAX_VALUE))
+                .body("fractionalQuantitiesEnabled", is(false)).body("presentationModeEnabled", is(false))
+                .body("version", is(2));
+        assertEquals(1, sqlCount("""
+                SELECT count(*) FROM tenant_catalog_settings WHERE tenant_id=? AND updated_by=?
+                AND updated_at>=created_at AND version=2
+                """, tenant.id(), tenant.actor()));
+        for (String body : java.util.List.of(settingsPatch(2, 171), settingsPatch(1, 700))) {
+            assertSettingsProblem(patchSettings(tenant, tenant.token(), body), 409);
+        }
+        assertEquals(2, settingsAuditCount(tenant));
+        assertEquals(2L, catalogSettings.findSettings(tenant.id()).orElseThrow().version());
+    }
+
+    @Test
+    void catalogSettingsPatchRejectsInvalidOrProtectedFieldsWithoutChanges() throws Exception {
+        var tenant = settingsFixture();
+        grantSettingsPermission(tenant, "CATALOG_SETTINGS_UPDATE");
+        for (String invalid : java.util.List.of(
+                "{}", "{\"version\":0,\"reason\":\"x\"}",
+                "{\"reason\":\"x\",\"maxBatchPublish\":2}", "{\"version\":0,\"maxBatchPublish\":2}",
+                "{\"version\":0,\"reason\":\"  \",\"maxBatchPublish\":2}",
+                "{\"version\":0,\"reason\":32,\"maxBatchPublish\":2}",
+                "{\"version\":\"0\",\"reason\":\"x\",\"maxBatchPublish\":2}",
+                "{\"version\":0.0,\"reason\":\"x\",\"maxBatchPublish\":2}",
+                settingsPatch(-1, 2), settingsPatch(0, 0), settingsPatch(0, -1),
+                "{\"version\":0,\"reason\":\"x\",\"maxBatchPublish\":1.5}",
+                "{\"version\":0,\"reason\":\"x\",\"maxBatchPublish\":2147483648}",
+                "{\"version\":0,\"reason\":\"x\",\"maxBatchPublish\":\"2\"}",
+                "{\"version\":0,\"reason\":\"x\",\"maxBatchPublish\":null}",
+                "{\"version\":0,\"reason\":\"x\",\"maxBatchPublish\":2,\"maxBatchPublish\":3}",
+                "{\"version\":0,\"reason\":\"x\",\"maxBatchPublish\":2,\"unknown\":true}",
+                "{\"version\":0,\"reason\":\"x\",\"maxBatchPublish\":2,\"fractionalQuantitiesEnabled\":true}",
+                "{\"version\":0,\"reason\":\"x\",\"maxBatchPublish\":2,\"presentationModeEnabled\":true}",
+                "{\"version\":0,\"reason\":\"" + "x".repeat(501) + "\",\"maxBatchPublish\":2}",
+                settingsPatch(0, 2) + "{}")) {
+            assertSettingsProblem(patchSettings(tenant, tenant.token(), invalid), 400);
+        }
+        assertEquals(new CatalogSettingsQuery.Settings(false, CatalogBatchLimits.defaults(), false, 0),
+                catalogSettings.findSettings(tenant.id()).orElseThrow());
+        assertEquals(0, settingsAuditCount(tenant));
+        patchSettings(tenant, tenant.token(),
+                "{\"version\":0,\"reason\":\" " + "x".repeat(500) + " \",\"maxBatchPublish\":2}")
+                .then().statusCode(200);
+        assertEquals(1, sqlCount("""
+                SELECT count(*) FROM audit_event WHERE tenant_id=? AND action='CATALOG_SETTINGS_UPDATED'
+                AND char_length(after_data->>'reason')=500
+                """, tenant.id()));
+    }
+
+    @Test
+    void catalogSettingsSerializesConcurrentChangesAndRevalidatesAfterWaiting() throws Exception {
+        var tenant = settingsFixture();
+        grantSettingsPermission(tenant, "CATALOG_SETTINGS_UPDATE");
+        var threads = Executors.newFixedThreadPool(2);
+        try (var holder = fixtures.open()) {
+            int blocker = holdCatalogLock(holder, tenant.id());
+            var first = threads.submit(() -> patchSettings(tenant, tenant.token(), settingsPatch(0, 108)));
+            awaitCatalogWaiter(blocker);
+            var second = threads.submit(() -> patchSettings(tenant, tenant.token(), settingsPatch(0, 109)));
+            awaitCatalogWaitersForLock(blocker, 2);
+            holder.rollback();
+            var firstResult = first.get(8, TimeUnit.SECONDS);
+            var secondResult = second.get(8, TimeUnit.SECONDS);
+            assertEquals(java.util.Set.of(200, 409),
+                    java.util.Set.copyOf(java.util.List.of(firstResult.statusCode(), secondResult.statusCode())));
+            assertSettingsProblem(firstResult.statusCode() == 409 ? firstResult : secondResult, 409);
+            var after = catalogSettings.findSettings(tenant.id()).orElseThrow();
+            assertEquals(1L, after.version());
+            assertEquals(firstResult.statusCode() == 200 ? 108 : 109, after.limits().maxBatchPublish());
+            assertEquals(1, settingsAuditCount(tenant));
+
+            int nextBlocker = holdCatalogLock(holder, tenant.id());
+            var denied = threads.submit(() -> patchSettings(tenant, tenant.token(), settingsPatch(1, 110)));
+            awaitCatalogWaiter(nextBlocker);
+            try (var connection = fixtures.open();
+                    var statement = connection.prepareStatement("""
+                            DELETE FROM role_permission WHERE tenant_id=? AND permission_code='CATALOG_SETTINGS_UPDATE'
+                            """)) {
+                statement.setObject(1, tenant.id());
+                assertEquals(1, statement.executeUpdate());
+            }
+            holder.rollback();
+            assertSettingsDenied(denied.get(8, TimeUnit.SECONDS));
+            assertEquals(after, catalogSettings.findSettings(tenant.id()).orElseThrow());
+            assertEquals(1, settingsAuditCount(tenant));
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    @Test
+    void catalogSettingsAuditFailureRollsBackLimitsAndVersion() throws Exception {
+        var tenant = settingsFixture();
+        grantSettingsPermission(tenant, "CATALOG_SETTINGS_UPDATE");
+        String constraint = "settings_audit_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = fixtures.open(); var statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE audit_event ADD CONSTRAINT " + constraint
+                    + " CHECK (tenant_id <> '" + tenant.id() + "'::uuid OR action <> 'CATALOG_SETTINGS_UPDATED')");
+        }
+        try {
+            assertSettingsProblem(patchSettings(tenant, tenant.token(), settingsPatch(0, 203)), 500);
+            assertEquals(new CatalogSettingsQuery.Settings(false, CatalogBatchLimits.defaults(), false, 0),
+                    catalogSettings.findSettings(tenant.id()).orElseThrow());
+            assertEquals(1, sqlCount("""
+                    SELECT count(*) FROM tenant_catalog_settings WHERE tenant_id=? AND updated_by IS NULL
+                    AND updated_at=created_at
+                    """, tenant.id()));
+            assertEquals(0, settingsAuditCount(tenant));
+        } finally {
+            try (var connection = fixtures.open(); var statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE audit_event DROP CONSTRAINT " + constraint);
+            }
+        }
+    }
+
+    @Test
+    void openApiDocumentsCatalogSettingsSecurityAndReceipt() throws Exception {
+        String json = given().queryParam("format", "json").get("/q/openapi").then().statusCode(200).extract().asString();
+        var document = new ObjectMapper().readTree(json);
+        var route = document.path("paths").path("/api/v1/tenants/{tenantId}/catalog-settings");
+        for (String method : java.util.List.of("get", "patch")) {
+            var operation = route.path(method);
+            assertEquals(java.util.Set.of("bearerAuth"), fields(operation.path("security").get(0)));
+            var responses = operation.path("responses");
+            for (String status : java.util.List.of("400", "401", "404")) {
+                assertTrue(responses.path(status).path("content").has("application/problem+json"));
+            }
+            assertTrue(responses.path("200").path("content").has("application/json"));
+        }
+        var patch = route.path("patch");
+        assertTrue(patch.path("responses").path("409").path("content").has("application/problem+json"));
+        var request = priceSchema(document, patch.path("requestBody").path("content").path("application/json").path("schema"));
+        assertEquals(java.util.Set.of("version", "reason"), stringValues(request.path("required")));
+        assertEquals(java.util.Set.of("version", "reason", "maxBatchStatusChanges", "maxBatchPublish",
+                "maxBatchUnpublish", "maxBatchRepublish"), fields(request.path("properties")));
+        assertFalse(request.path("additionalProperties").asBoolean(true));
+        var receipt = priceSchema(document,
+                patch.path("responses").path("200").path("content").path("application/json").path("schema"));
+        assertEquals(java.util.Set.of("correlationId"), fields(receipt.path("properties")));
+    }
+
+    private record SettingsFixture(UUID id, UUID actor, String token) {
+        String path() {
+            return settingsPath(id);
+        }
+    }
+
+    private SettingsFixture settingsFixture() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        UUID actor = provision(admin);
+        var body = java.util.Map.of("slug", "catalog-settings-" + UUID.randomUUID(), "legalName", "Legal",
+                "displayName", "Empresa", "timeZone", "UTC", "initialAdministratorAccountId", actor,
+                "commercialProfiles", java.util.List.of("CATALOG_MANAGER"));
+        UUID id = UUID.fromString(given().auth().oauth2(admin).contentType("application/json").body(body)
+                .post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId"));
+        return new SettingsFixture(id, actor, admin);
+    }
+
+    private static String settingsPath(UUID tenant) {
+        return "/api/v1/tenants/" + tenant + "/catalog-settings";
+    }
+
+    private static String settingsPatch(long version, int newLimit) {
+        return "{\"version\":" + version + ",\"reason\":\"Ajuste\",\"maxBatchPublish\":" + newLimit + "}";
+    }
+
+    private static io.restassured.response.Response patchSettings(SettingsFixture tenant, String token, String body) {
+        return given().auth().oauth2(token).contentType("application/json").body(body).patch(tenant.path());
+    }
+
+    private static void assertSettingsDenied(io.restassured.response.Response response) {
+        assertSettingsProblem(response, 404);
+        response.then().body("detail", is("El recurso no está disponible."));
+    }
+
+    private static void assertSettingsProblem(io.restassured.response.Response response, int status) {
+        response.then().statusCode(status).contentType("application/problem+json").body("status", is(status));
+    }
+
+    private int settingsAuditCount(SettingsFixture tenant) throws Exception {
+        return sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND action='CATALOG_SETTINGS_UPDATED'",
+                tenant.id());
+    }
+
+    private void grantSettingsPermission(SettingsFixture tenant, String permission) throws Exception {
+        try (var connection = fixtures.open(); var statement = connection.prepareStatement("""
+                INSERT INTO role_permission(tenant_id,role_id,permission_code)
+                SELECT tenant_id,role_id,? FROM app_role WHERE tenant_id=? AND code='CATALOG_MANAGER'
+                """)) {
+            statement.setString(1, permission);
+            statement.setObject(2, tenant.id());
+            assertEquals(1, statement.executeUpdate());
+        }
+    }
+
+    private void setSettingsAccountStatus(SettingsFixture tenant, String status) throws Exception {
+        try (var connection = fixtures.open(); var statement = connection.prepareStatement("""
+                UPDATE user_account SET status=? WHERE user_id=?
+                """)) {
+            statement.setString(1, status);
+            statement.setObject(2, tenant.actor());
+            assertEquals(1, statement.executeUpdate());
+        }
+    }
+
+    private void awaitCatalogWaitersForLock(int blocker, int count) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        do {
+            if (sqlCount("""
+                    SELECT count(*) FROM pg_locks waiter
+                    JOIN pg_locks holder ON (waiter.classid,waiter.objid,waiter.objsubid)
+                        = (holder.classid,holder.objid,holder.objsubid)
+                    WHERE waiter.locktype='advisory' AND NOT waiter.granted
+                      AND holder.pid=? AND holder.locktype='advisory' AND holder.granted
+                    """, blocker) == count) return;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        assertTrue(false, "PostgreSQL must observe simultaneous Catalog lock requests");
+    }
+
+    @Test
     void administrativeHttpRollsBackOnAuditAndDeferredConstraint() throws Exception {
         String admin=token(KeycloakRealmResource.ADMIN,"commercecore-api");
         provision(admin); UUID target=provision(token(KeycloakRealmResource.ONBOARD_TARGET,"commercecore-api"));
@@ -294,7 +693,7 @@ class OidcPlatformAuthorizationTest {
             String action=table.equals("role_permission") ? "IF NEW.permission_code='USER_MANAGE' THEN RETURN NULL; END IF;"
                     : "RAISE EXCEPTION 'sensitive test failure';";
             try {
-                try(var c=dataSource.getConnection(); var st=c.createStatement()) {
+                try(var c=fixtures.open(); var st=c.createStatement()) {
                     st.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS (SELECT 1 FROM tenant WHERE tenant_id=NEW.tenant_id AND slug='"+slug+"') THEN "+action+" END IF; RETURN NEW; END $$");
                     st.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+function+"()");
                 }
@@ -305,7 +704,7 @@ class OidcPlatformAuthorizationTest {
                 assertFalse(response.asString().contains("sensitive test failure"));
                 assertEquals(0,sqlCount("SELECT count(*) FROM tenant WHERE slug=?",slug));
             } finally {
-                try(var c=dataSource.getConnection(); var st=c.createStatement()) {
+                try(var c=fixtures.open(); var st=c.createStatement()) {
                     st.execute("DROP TRIGGER IF EXISTS "+trigger+" ON "+table);
                     st.execute("DROP FUNCTION IF EXISTS "+function+"()");
                 }
@@ -385,6 +784,7 @@ class OidcPlatformAuthorizationTest {
             assertEquals(java.util.Set.of("PENDING_RECEIPT", "ACTIVE", "INACTIVE", "ARCHIVED"), stringValues(target.path("enum")));
             var reason = request.path("properties").path("reason");
             assertPriceType(reason, "string", "", true);
+            assertEquals(500, reason.path("maxLength").asInt());
             assertTrue(reason.path("description").asText().contains("INACTIVE y ARCHIVED"));
         }
         var items = batch.path("properties").path("items");
@@ -420,13 +820,20 @@ class OidcPlatformAuthorizationTest {
         }
         assertEquals(java.util.Set.of(pathIds), ids);
         var responses = operation.path("responses");
-        assertEquals(java.util.Set.of("200", "400", "401", "404", "409", "500", "503"), fields(responses));
+        var supported = new java.util.HashSet<>(java.util.Set.of("200", "400", "401", "404", "409", "500", "503"));
+        if (method.equals("post")) {
+            supported.add("422");
+            var limit = priceSchema(document,
+                    responses.path("422").path("content").path("application/problem+json").path("schema"));
+            assertLimitProblemSchema(document, limit);
+        }
+        assertEquals(supported, fields(responses));
         var success = priceSchema(document, responses.path("200").path("content").path("application/json").path("schema"));
         assertFields(success, "correlationId");
         assertPriceType(priceSchema(document, success.path("properties").path("correlationId")), "string", "uuid", false);
         for (String code : java.util.List.of("400", "401", "404", "500", "503")) {
             var error = priceSchema(document, responses.path(code).path("content").path("application/problem+json").path("schema"));
-            assertFields(error, "type", "title", "status", "detail", "instance", "correlationId");
+            assertFields(error, "type", "title", "status", "detail", "instance", "correlationId", "message");
         }
         assertStatusConflictSchema(document,
                 responses.path("409").path("content").path("application/problem+json").path("schema"));
@@ -435,12 +842,38 @@ class OidcPlatformAuthorizationTest {
         return priceSchema(document, request.path("content").path("application/json").path("schema"));
     }
 
+    private static void assertLimitProblemSchema(com.fasterxml.jackson.databind.JsonNode document,
+                                                  com.fasterxml.jackson.databind.JsonNode schema) {
+        var parts = new java.util.ArrayList<com.fasterxml.jackson.databind.JsonNode>();
+        schema.path("allOf").forEach(part -> parts.add(priceSchema(document, part)));
+        parts.add(schema);
+        var effectiveProperties = new java.util.HashSet<String>();
+        var effectiveRequired = new java.util.HashSet<String>();
+        for (var part : parts) {
+            effectiveProperties.addAll(fields(part.path("properties")));
+            effectiveRequired.addAll(stringValues(part.path("required")));
+        }
+        var expected = java.util.Set.of("type", "title", "status", "detail", "instance", "correlationId", "message",
+                "code", "maxAllowed", "requestedCount");
+        assertEquals(expected, effectiveProperties);
+        assertEquals(expected, effectiveRequired);
+        var extension = parts.stream().filter(part -> part.path("properties").has("maxAllowed"))
+                .findFirst().orElseThrow();
+        var code = priceSchema(document, extension.path("properties").path("code"));
+        assertEquals(java.util.Set.of("BATCH_LIMIT_EXCEEDED"), stringValues(code.path("enum")));
+        for (String key : java.util.List.of("maxAllowed", "requestedCount")) {
+            var count = extension.path("properties").path(key);
+            assertPriceType(count, "integer", "int32", false);
+            assertEquals(1, count.path("minimum").asInt());
+        }
+    }
+
     private static void assertStatusConflictSchema(com.fasterxml.jackson.databind.JsonNode document,
                                                    com.fasterxml.jackson.databind.JsonNode schema) {
         var alternatives = priceSchema(document, schema).path("anyOf");
         assertEquals(2, alternatives.size(), schema.toString());
         var problem = priceSchema(document, alternatives.get(0));
-        assertFields(problem, "type", "title", "status", "detail", "instance", "correlationId");
+        assertFields(problem, "type", "title", "status", "detail", "instance", "correlationId", "message");
         var extension = priceSchema(document, alternatives.get(1));
         var inherited = new java.util.ArrayList<com.fasterxml.jackson.databind.JsonNode>();
         extension.path("allOf").forEach(part -> inherited.add(priceSchema(document, part)));
@@ -568,7 +1001,7 @@ class OidcPlatformAuthorizationTest {
                     "attributes", java.util.Map.of("size", size))));
         }
         String foreignId = createStatusProduct(admin, foreign, java.util.Map.of("sku", "FOREIGN", "name", "Ajeno"));
-        try (var connection = dataSource.getConnection();
+        try (var connection = fixtures.open();
                 var activate = connection.prepareStatement("""
                         UPDATE product SET status='ACTIVE', published=true, ever_published=true
                         WHERE tenant_id=? AND product_id IN (?,?)
@@ -595,7 +1028,7 @@ class OidcPlatformAuthorizationTest {
         String path = fixture.products() + "/status-changes";
         var result = mapper.readTree(given().auth().oauth2(admin).contentType("application/json").body(request.toString())
                 .post(path).then().statusCode(409).contentType("application/problem+json").extract().asString());
-        assertEquals(java.util.Set.of("type", "title", "status", "detail", "instance", "correlationId", "conflicts"), fields(result));
+        assertEquals(java.util.Set.of("type", "title", "status", "detail", "instance", "correlationId", "message", "conflicts"), fields(result));
         assertEquals(path, result.path("instance").asText());
         assertEquals(409, result.path("status").asInt());
         UUID.fromString(result.path("correlationId").asText());
@@ -644,18 +1077,22 @@ class OidcPlatformAuthorizationTest {
         String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
         String commercial = token(KeycloakRealmResource.MEMBER, "commercecore-api");
         String noMembership = token(KeycloakRealmResource.OTHER, "commercecore-api");
+        String noPermission = token(KeycloakRealmResource.TENANT, "commercecore-api");
         String wrongAudience = token(KeycloakRealmResource.MEMBER, "other-client");
         UUID actor = provision(commercial);
         provision(noMembership);
+        UUID unprivilegedActor = provision(noPermission);
         var fixture = statusFixture(admin);
         String first = createStatusProduct(admin, fixture, java.util.Map.of("sku", "PERM-1", "name", "Uno"));
         String second = createStatusProduct(admin, fixture, java.util.Map.of("sku", "PERM-2", "name", "Dos"));
         String rejected = createStatusProduct(admin, fixture, java.util.Map.of("sku", "PERM-3", "name", "Tres"));
         UUID member = UUID.randomUUID();
         try {
-            try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            try (var connection = fixtures.open(); var statement = connection.createStatement()) {
                 statement.executeUpdate("INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES ('"
                         + member + "','" + fixture.tenant() + "','" + actor + "','ACTIVE')");
+                statement.executeUpdate("INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES ('"
+                        + UUID.randomUUID() + "','" + fixture.tenant() + "','" + unprivilegedActor + "','ACTIVE')");
                 statement.executeUpdate("INSERT INTO membership_role(tenant_id,membership_id,role_id) "
                         + "SELECT tenant_id,'" + member + "',role_id FROM app_role WHERE tenant_id='"
                         + fixture.tenant() + "' AND code='CATALOG_MANAGER'");
@@ -668,6 +1105,7 @@ class OidcPlatformAuthorizationTest {
                     .body("{\"target\":\"ACTIVE\",\"items\":[{\"productId\":\"" + second + "\",\"version\":0}]}")
                     .post(fixture.products() + "/status-changes").then().statusCode(200)
                     .extract().path("correlationId");
+            assertEquals(2, sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id IN (?,?) AND status='ACTIVE' AND published=false AND ever_published=false", fixture.tenant(), UUID.fromString(first), UUID.fromString(second)));
             assertEquals(1, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND actor_user_id=? AND correlation_id=? AND action='PRODUCT_STATUS_CHANGED' AND before_data->>'status'='DRAFT' AND after_data->>'status'='ACTIVE'", fixture.tenant(), UUID.fromString(first), actor, singleCorrelation));
             assertEquals(1, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND actor_user_id=? AND correlation_id=? AND action='PRODUCT_STATUS_CHANGED' AND before_data->>'status'='DRAFT' AND after_data->>'status'='ACTIVE'", fixture.tenant(), UUID.fromString(second), actor, batchCorrelation));
 
@@ -677,36 +1115,155 @@ class OidcPlatformAuthorizationTest {
             assertStatusDeniedBothRoutes(fixture, rejected, "invalid", 401);
             assertStatusDeniedBothRoutes(fixture, rejected, wrongAudience, 401);
             assertStatusDeniedBothRoutes(fixture, rejected, noMembership, 404);
+            assertStatusDeniedBothRoutes(fixture, rejected, noPermission, 404);
 
-            try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            try (var connection = fixtures.open(); var statement = connection.createStatement()) {
                 statement.executeUpdate("DELETE FROM role_permission WHERE tenant_id='" + fixture.tenant()
                         + "' AND permission_code='PRODUCT_STATUS_UPDATE'");
             }
             assertEquals(1, sqlCount("SELECT count(*) FROM role_permission p JOIN membership_role m ON p.tenant_id=m.tenant_id AND p.role_id=m.role_id WHERE m.tenant_id=? AND m.membership_id=? AND p.permission_code='PRODUCT_UPDATE'", fixture.tenant(), member));
             assertStatusDeniedBothRoutes(fixture, rejected, commercial, 404);
 
-            try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            try (var connection = fixtures.open(); var statement = connection.createStatement()) {
                 statement.executeUpdate("INSERT INTO role_permission(tenant_id,role_id,permission_code) SELECT tenant_id,role_id,'PRODUCT_STATUS_UPDATE' FROM app_role WHERE tenant_id='" + fixture.tenant() + "' AND code='CATALOG_MANAGER'");
                 statement.executeUpdate("UPDATE user_account SET status='DISABLED' WHERE user_id='" + actor + "'");
             }
             assertStatusDeniedBothRoutes(fixture, rejected, commercial, 404);
-            try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            try (var connection = fixtures.open(); var statement = connection.createStatement()) {
                 statement.executeUpdate("UPDATE user_account SET status='ACTIVE' WHERE user_id='" + actor + "'");
                 statement.executeUpdate("UPDATE tenant_membership SET status='SUSPENDED' WHERE membership_id='" + member + "'");
             }
             assertStatusDeniedBothRoutes(fixture, rejected, commercial, 404);
-            try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            try (var connection = fixtures.open(); var statement = connection.createStatement()) {
                 statement.executeUpdate("UPDATE tenant_membership SET status='ACTIVE' WHERE membership_id='" + member + "'");
                 statement.executeUpdate("UPDATE tenant SET status='SUSPENDED' WHERE tenant_id='" + fixture.tenant() + "'");
+            }
+            assertStatusDeniedBothRoutes(fixture, rejected, commercial, 404);
+            try (var connection = fixtures.open(); var statement = connection.createStatement()) {
+                statement.executeUpdate("UPDATE tenant SET status='CLOSED' WHERE tenant_id='" + fixture.tenant() + "'");
             }
             assertStatusDeniedBothRoutes(fixture, rejected, commercial, 404);
             assertEquals(before, productRows(fixture.tenant()));
             assertEquals(auditBefore, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND action='PRODUCT_STATUS_CHANGED'", fixture.tenant()));
         } finally {
-            try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            try (var connection = fixtures.open(); var statement = connection.createStatement()) {
                 statement.executeUpdate("UPDATE user_account SET status='ACTIVE' WHERE user_id='" + actor + "'");
             }
         }
+    }
+
+    @Test
+    void verifiesStatusTransitionMatrixAndPublicationOnBothRoutes() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        UUID actor = provision(admin);
+        var fixture = statusFixture(admin);
+        var allowed = java.util.Map.of(
+                "DRAFT", java.util.Set.of("PENDING_RECEIPT", "ACTIVE", "ARCHIVED"),
+                "PENDING_RECEIPT", java.util.Set.of("ACTIVE", "INACTIVE", "ARCHIVED"),
+                "ACTIVE", java.util.Set.of("PENDING_RECEIPT", "INACTIVE", "ARCHIVED"),
+                "INACTIVE", java.util.Set.of("PENDING_RECEIPT", "ACTIVE", "ARCHIVED"),
+                "ARCHIVED", java.util.Set.<String>of());
+        var states = java.util.List.of("DRAFT", "PENDING_RECEIPT", "ACTIVE", "INACTIVE", "ARCHIVED");
+        for (boolean batch : new boolean[]{false, true}) {
+            for (String source : states) {
+                String product = createStatusProduct(admin, fixture, java.util.Map.of("sku", "MATRIX-" + batch + "-" + source, "name", source));
+                UUID productId = UUID.fromString(product);
+                for (String target : states) {
+                    try (var connection = fixtures.open(); var statement = connection.prepareStatement("UPDATE product SET status=?,version=0,published=?,ever_published=true WHERE tenant_id=? AND product_id=?")) {
+                        statement.setString(1, source);
+                        statement.setBoolean(2, source.equals("ACTIVE"));
+                        statement.setObject(3, fixture.tenant());
+                        statement.setObject(4, productId);
+                        assertEquals(1, statement.executeUpdate());
+                    }
+                    String before = productRows(fixture.tenant());
+                    int audits = sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action='PRODUCT_STATUS_CHANGED'", fixture.tenant(), productId);
+                    String reason = ",\"reason\":\"Prueba\"";
+                    String body = batch
+                            ? "{\"target\":\"" + target + "\"" + reason + ",\"items\":[{\"productId\":\"" + product + "\",\"version\":0}]}"
+                            : "{\"target\":\"" + target + "\",\"version\":0" + reason + "}";
+                    var request = given().auth().oauth2(admin).contentType("application/json").body(body);
+                    var response = batch ? request.post(fixture.products() + "/status-changes")
+                            : request.patch(fixture.products() + "/" + product + "/status");
+                    boolean permitted = allowed.get(source).contains(target);
+                    int expected = target.equals("DRAFT") ? 400 : permitted ? 200 : 409;
+                    assertEquals(expected, response.statusCode(), source + " -> " + target + " batch=" + batch);
+                    if (permitted) {
+                        String correlation = response.jsonPath().getString("correlationId");
+                        UUID.fromString(correlation);
+                        assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND status=? AND version=1 AND published=false AND ever_published=true", fixture.tenant(), productId, target));
+                        assertEquals(1, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND actor_user_id=? AND correlation_id=? AND action='PRODUCT_STATUS_CHANGED' AND before_data->>'status'=? AND after_data->>'status'=? AND after_data->>'reason'='Prueba'", fixture.tenant(), productId, actor, correlation, source, target));
+                    } else {
+                        assertEquals(before, productRows(fixture.tenant()));
+                        assertEquals(audits, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action='PRODUCT_STATUS_CHANGED'", fixture.tenant(), productId));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void protectsForeignProductsAndArchivesExplicitGroupsOverHttp() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        UUID actor = provision(admin);
+        var fixture = statusFixture(admin);
+        var foreign = statusFixture(admin);
+        String group = createStatusProduct(admin, fixture, java.util.Map.of("type", "VARIABLE", "name", "Grupo"));
+        String variant = createStatusProduct(admin, fixture, java.util.Map.of("type", "VARIANT", "parentId", group,
+                "sku", "VARIANT", "name", "Variante", "attributes", java.util.Map.of("size", "M")));
+        String foreignProduct = createStatusProduct(admin, foreign, java.util.Map.of("sku", "FOREIGN", "name", "Ajeno"));
+        String before = productRows(fixture.tenant());
+        String foreignBefore = productRows(foreign.tenant());
+        String singleBody = "{\"target\":\"ARCHIVED\",\"version\":0,\"reason\":\"Fin de vida\"}";
+        String single = fixture.products() + "/";
+        var mapper = new ObjectMapper();
+        var denied = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(given().auth().oauth2(admin)
+                .contentType("application/json").body(singleBody).patch(single + foreignProduct + "/status")
+                .then().statusCode(404).extract().asString());
+        var missing = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(given().auth().oauth2(admin)
+                .contentType("application/json").body(singleBody).patch(single + UUID.randomUUID() + "/status")
+                .then().statusCode(404).extract().asString());
+        denied.remove(java.util.List.of("correlationId", "instance"));
+        missing.remove(java.util.List.of("correlationId", "instance"));
+        assertEquals(missing, denied);
+        assertFalse(denied.has("conflicts"));
+        given().auth().oauth2(admin).contentType("application/json").body(singleBody)
+                .patch(single + group + "/status").then().statusCode(409)
+                .body("conflicts", is(java.util.List.of(java.util.Map.of("productId", group,
+                        "code", "UNARCHIVED_VARIANT", "variantId", variant))));
+        for (String target : java.util.List.of("INACTIVE", "ARCHIVED")) {
+            given().auth().oauth2(admin).contentType("application/json")
+                    .body("{\"target\":\"" + target + "\",\"version\":0,\"reason\":\" \"}")
+                    .patch(single + group + "/status").then().statusCode(400);
+            given().auth().oauth2(admin).contentType("application/json")
+                    .body("{\"target\":\"" + target + "\",\"items\":[{\"productId\":\"" + group + "\",\"version\":0}]}")
+                    .post(fixture.products() + "/status-changes").then().statusCode(400);
+        }
+        for (String version : java.util.List.of("-1", "0.0", "9223372036854775808")) {
+            given().auth().oauth2(admin).contentType("application/json")
+                    .body("{\"target\":\"ACTIVE\",\"items\":[{\"productId\":\"" + group + "\",\"version\":" + version + "}]}")
+                    .post(fixture.products() + "/status-changes").then().statusCode(400);
+        }
+        assertEquals(before, productRows(fixture.tenant()));
+        assertEquals(foreignBefore, productRows(foreign.tenant()));
+        assertEquals(0, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id IN (?,?) AND action='PRODUCT_STATUS_CHANGED'", fixture.tenant(), foreign.tenant()));
+
+        String batchBody = "{\"target\":\"ARCHIVED\",\"reason\":\"Fin de vida\",\"items\":[{\"productId\":\""
+                + group + "\",\"version\":0},{\"productId\":\"" + variant + "\",\"version\":0}]}";
+        String correlation = given().auth().oauth2(admin).contentType("application/json").body(batchBody)
+                .post(fixture.products() + "/status-changes").then().statusCode(200).extract().path("correlationId");
+        assertEquals(2, sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id IN (?,?) AND status='ARCHIVED' AND version=1", fixture.tenant(), UUID.fromString(group), UUID.fromString(variant)));
+        assertEquals(2, sqlCount("SELECT count(DISTINCT entity_id) FROM audit_event WHERE tenant_id=? AND entity_id IN (?,?) AND actor_user_id=? AND correlation_id=? AND action='PRODUCT_STATUS_CHANGED' AND before_data->>'status'='DRAFT' AND after_data->>'status'='ARCHIVED' AND after_data->>'reason'='Fin de vida'", fixture.tenant(), UUID.fromString(group), UUID.fromString(variant), actor, correlation));
+        assertEquals(foreignBefore, productRows(foreign.tenant()));
+
+        String singleGroup = createStatusProduct(admin, fixture, java.util.Map.of("type", "VARIABLE", "name", "Grupo individual"));
+        String singleVariant = createStatusProduct(admin, fixture, java.util.Map.of("type", "VARIANT", "parentId", singleGroup,
+                "sku", "VARIANT-SINGLE", "name", "Variante individual", "attributes", java.util.Map.of("size", "L")));
+        for (String product : java.util.List.of(singleVariant, singleGroup)) {
+            given().auth().oauth2(admin).contentType("application/json").body(singleBody)
+                    .patch(single + product + "/status").then().statusCode(200);
+        }
+        assertEquals(2, sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id IN (?,?) AND status='ARCHIVED' AND version=1", fixture.tenant(), UUID.fromString(singleGroup), UUID.fromString(singleVariant)));
     }
 
     private void assertStatusDeniedBothRoutes(StatusFixture fixture, String product, String token, int expected) {
@@ -720,16 +1277,619 @@ class OidcPlatformAuthorizationTest {
         batch.post(fixture.products() + "/status-changes").then().statusCode(expected);
     }
 
+    @Test
+    void deniesOutOfScopeStatusRequestsWhileCatalogLockRemainsHeld() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        String commercial = token(KeycloakRealmResource.MEMBER, "commercecore-api");
+        String noPermission = token(KeycloakRealmResource.TENANT, "commercecore-api");
+        String otherCompany = token(KeycloakRealmResource.OTHER, "commercecore-api");
+        var fixture = statusFixture(admin);
+        var foreign = statusFixture(admin);
+        addStatusMembership(fixture, provision(commercial), true);
+        addStatusMembership(fixture, provision(noPermission), false);
+        addStatusMembership(foreign, provision(otherCompany), true);
+        String own = createStatusProduct(admin, fixture, java.util.Map.of("sku", "CONTENDED", "name", "Propio"));
+        String other = createStatusProduct(admin, foreign, java.util.Map.of("sku", "OTHER", "name", "Ajeno"));
+        String before = productRows(fixture.tenant());
+        String foreignBefore = productRows(foreign.tenant());
+
+        var requests = Executors.newSingleThreadExecutor();
+        try (var holder = fixtures.open()) {
+            holdCatalogLock(holder, fixture.tenant());
+            requests.submit(() -> assertStatusDeniedBothRoutes(fixture, own, noPermission, 404))
+                    .get(8, TimeUnit.SECONDS);
+            requests.submit(() -> assertStatusDeniedBothRoutes(fixture, own, otherCompany, 404))
+                    .get(8, TimeUnit.SECONDS);
+            requests.submit(() -> assertStatusDeniedBothRoutes(fixture, other, commercial, 404))
+                    .get(8, TimeUnit.SECONDS);
+            requests.submit(() -> assertStatusDeniedBothRoutes(fixture, UUID.randomUUID().toString(), commercial, 404))
+                    .get(8, TimeUnit.SECONDS);
+            requests.submit(() -> requestStatus(fixture, own, commercial, 409)).get(8, TimeUnit.SECONDS);
+            for (String status : java.util.List.of("SUSPENDED", "CLOSED")) {
+                setTenantStatus(fixture, status);
+                requests.submit(() -> assertStatusDeniedBothRoutes(fixture, own, commercial, 404))
+                        .get(8, TimeUnit.SECONDS);
+            }
+            holder.rollback();
+        } finally {
+            requests.shutdownNow();
+        }
+
+        assertEquals(before, productRows(fixture.tenant()));
+        assertEquals(foreignBefore, productRows(foreign.tenant()));
+        assertEquals(0, sqlCount("""
+                SELECT count(*) FROM audit_event WHERE tenant_id IN (?,?) AND action='PRODUCT_STATUS_CHANGED'
+                """, fixture.tenant(), foreign.tenant()));
+    }
+
+    @Test
+    void revalidatesEffectivePermissionAfterObservedCatalogLockWait() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        String commercial = token(KeycloakRealmResource.MEMBER, "commercecore-api");
+        var fixture = statusFixture(admin);
+        addStatusMembership(fixture, provision(commercial), true);
+        String product = createStatusProduct(admin, fixture, java.util.Map.of("sku", "WAITING", "name", "Producto"));
+        String before = productRows(fixture.tenant());
+
+        var requests = Executors.newSingleThreadExecutor();
+        try (var holder = fixtures.open()) {
+            int blocker = holdCatalogLock(holder, fixture.tenant());
+            var pending = requests.submit(() -> requestStatus(fixture, product, commercial, 404));
+            awaitCatalogWaiter(blocker);
+            try (var connection = fixtures.open(); var update = connection.prepareStatement("""
+                    DELETE FROM role_permission WHERE tenant_id=? AND permission_code='PRODUCT_STATUS_UPDATE'
+                    """)) {
+                update.setObject(1, fixture.tenant());
+                assertEquals(1, update.executeUpdate());
+            }
+            holder.rollback();
+            pending.get(8, TimeUnit.SECONDS);
+        } finally {
+            requests.shutdownNow();
+        }
+
+        assertEquals(before, productRows(fixture.tenant()));
+        assertEquals(0, sqlCount("""
+                SELECT count(*) FROM audit_event WHERE tenant_id=? AND action='PRODUCT_STATUS_CHANGED'
+                """, fixture.tenant()));
+    }
+
+    private void addStatusMembership(StatusFixture fixture, UUID actor, boolean withPermission) throws Exception {
+        addStatusMembership(fixture.tenant(), actor, withPermission);
+    }
+
+    private void addStatusMembership(UUID tenant, UUID actor, boolean withPermission) throws Exception {
+        UUID member = UUID.randomUUID();
+        try (var connection = fixtures.open();
+                var membership = connection.prepareStatement("""
+                        INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES (?,?,?,'ACTIVE')
+                        """);
+                var role = connection.prepareStatement("""
+                        INSERT INTO membership_role(tenant_id,membership_id,role_id)
+                        SELECT tenant_id,?,role_id FROM app_role WHERE tenant_id=? AND code='CATALOG_MANAGER'
+                        """)) {
+            membership.setObject(1, member);
+            membership.setObject(2, tenant);
+            membership.setObject(3, actor);
+            assertEquals(1, membership.executeUpdate());
+            if (withPermission) {
+                role.setObject(1, member);
+                role.setObject(2, tenant);
+                assertEquals(1, role.executeUpdate());
+            }
+        }
+    }
+
+    private int holdCatalogLock(Connection holder, UUID tenant) throws Exception {
+        holder.setAutoCommit(false);
+        try (var lock = holder.prepareStatement("""
+                SELECT pg_backend_pid(), pg_advisory_xact_lock(hashtextextended('commercecore:catalog:category:' || ?,0))
+                """)) {
+            lock.setQueryTimeout(5);
+            lock.setString(1, tenant.toString());
+            try (var row = lock.executeQuery()) {
+                assertTrue(row.next());
+                return row.getInt(1);
+            }
+        }
+    }
+
+    private void awaitCatalogWaiter(int blocker) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        do {
+            if (sqlCount("""
+                    SELECT count(*) FROM pg_locks
+                    WHERE locktype='advisory' AND NOT granted AND ?=ANY(pg_blocking_pids(pid))
+                    """, blocker) == 1) return;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        assertTrue(false, "PostgreSQL must observe a waiter on the tenant Catalog lock");
+    }
+
+    private void setTenantStatus(StatusFixture fixture, String status) throws Exception {
+        setTenantStatus(fixture.tenant(), status);
+    }
+
+    private void setTenantStatus(UUID tenant, String status) throws Exception {
+        try (var connection = fixtures.open(); var update = connection.prepareStatement("""
+                UPDATE tenant SET status=? WHERE tenant_id=?
+                """)) {
+            update.setString(1, status);
+            update.setObject(2, tenant);
+            assertEquals(1, update.executeUpdate());
+        }
+    }
+
+    private static void requestStatus(StatusFixture fixture, String product, String token, int expected) {
+        given().auth().oauth2(token).contentType("application/json").body("{\"target\":\"ACTIVE\",\"version\":0}")
+                .patch(fixture.products() + "/" + product + "/status").then().statusCode(expected);
+    }
+
+    @Test
+    void enforcesTenantStatusBatchLimitAndErrorPrecedence() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        String unprivileged = token(KeycloakRealmResource.MEMBER, "commercecore-api");
+        var low = statusFixture(admin, 1);
+        var exact = statusFixture(admin, 2);
+        addStatusMembership(low, provision(unprivileged), false);
+        String first = createStatusProduct(admin, low, java.util.Map.of("sku", "LOW-1", "name", "Uno"));
+        String second = createStatusProduct(admin, low, java.util.Map.of("sku", "LOW-2", "name", "Dos"));
+        String foreign = createStatusProduct(admin, exact, java.util.Map.of("sku", "EXACT-1", "name", "Ajeno"));
+        String matching = createStatusProduct(admin, exact, java.util.Map.of("sku", "EXACT-2", "name", "Dos"));
+        String lowBefore = productRows(low.tenant());
+        String exactBefore = productRows(exact.tenant());
+
+        assertStatusProblem(given().contentType("application/json").body("{").post(low.products() + "/status-changes"), 401)
+                .header("WWW-Authenticate", org.hamcrest.Matchers.startsWith("Bearer"));
+        assertStatusProblem(given().auth().oauth2("invalid").contentType("application/json").body("{")
+                .post(low.products() + "/status-changes"), 401)
+                .header("WWW-Authenticate", org.hamcrest.Matchers.startsWith("Bearer"));
+        assertStatusProblem(given().auth().oauth2(unprivileged).contentType("application/json").body("{")
+                .post(low.products() + "/status-changes"), 400);
+
+        var staleBatch = statusBatchPayload("ACTIVE", null, 99, first, second);
+        assertStatusProblem(postStatusBatch(low, unprivileged, staleBatch), 404)
+                .body("$", org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasKey("maxAllowed")));
+        var mapper = new ObjectMapper();
+        var denied = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(assertStatusProblem(
+                postStatusBatch(low, admin, statusBatchPayload("ACTIVE", null, 99, first, foreign)), 404)
+                .extract().asString());
+        var missing = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(assertStatusProblem(
+                postStatusBatch(low, admin, statusBatchPayload("ACTIVE", null, 99, first, UUID.randomUUID().toString())), 404)
+                .extract().asString());
+        denied.remove("correlationId");
+        missing.remove("correlationId");
+        assertEquals(denied, missing);
+        assertFalse(denied.has("maxAllowed"));
+        assertFalse(denied.has("requestedCount"));
+        assertStatusLimitProblem(postStatusBatch(low, admin, staleBatch), 1, 2);
+        assertStatusProblem(postStatusBatch(exact, admin, statusBatchPayload("ACTIVE", null, 99, foreign, matching)), 409)
+                .body("conflicts.code", is(java.util.List.of("VERSION_CONFLICT", "VERSION_CONFLICT")));
+        assertEquals(lowBefore, productRows(low.tenant()));
+        assertEquals(exactBefore, productRows(exact.tenant()));
+        assertEquals(0, statusAuditCount(low));
+        assertEquals(0, statusAuditCount(exact));
+
+        assertStatusProblem(postStatusBatch(exact, admin, statusBatchPayload("ARCHIVED", "  ", 0, foreign, matching)), 400);
+        assertStatusProblem(postStatusBatch(exact, admin,
+                statusBatchPayload("ARCHIVED", "x".repeat(501), 0, foreign, matching)), 400);
+        for (String invalid : java.util.List.of("  ", "x".repeat(501))) {
+            assertStatusProblem(given().auth().oauth2(admin).contentType("application/json")
+                    .body(java.util.Map.of("target", "ARCHIVED", "reason", invalid, "version", 0))
+                    .patch(low.products() + "/" + first + "/status"), 400);
+        }
+        assertStatusProblem(given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("target", "ACTIVE", "reason", "x".repeat(501), "version", 0))
+                .patch(low.products() + "/" + first + "/status"), 400);
+        assertEquals(lowBefore, productRows(low.tenant()));
+        assertEquals(exactBefore, productRows(exact.tenant()));
+        assertEquals(0, statusAuditCount(low));
+        assertEquals(0, statusAuditCount(exact));
+
+        String reason = "x".repeat(500);
+        postStatusBatch(exact, admin, statusBatchPayload("ARCHIVED", " \t" + reason + "\n ", 0, foreign, matching))
+                .then().statusCode(200);
+        assertEquals(2, sqlCount("""
+                SELECT count(*) FROM audit_event WHERE tenant_id=? AND action='PRODUCT_STATUS_CHANGED'
+                      AND after_data->>'reason'=?
+                """, exact.tenant(), reason));
+        assertEquals(2, transitionedProducts(exact, "ARCHIVED"));
+        given().auth().oauth2(admin).contentType("application/json")
+                .body(java.util.Map.of("target", "ARCHIVED", "reason", " Fin de vida ", "version", 0))
+                .patch(low.products() + "/" + first + "/status").then().statusCode(200);
+        assertEquals(1, sqlCount("""
+                SELECT count(*) FROM audit_event WHERE tenant_id=? AND action='PRODUCT_STATUS_CHANGED'
+                      AND after_data->>'reason'='Fin de vida'
+                """, low.tenant()));
+        assertEquals(1, transitionedProducts(low, "ARCHIVED"));
+    }
+
+    @Test
+    void serializesStatusBatchesWithLimitReductionInBothLockOrders() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        UUID actor = provision(admin);
+        for (boolean configurationFirst : new boolean[]{true, false}) {
+            var fixture = statusFixture(admin, 2);
+            var settings = new SettingsFixture(fixture.tenant(), actor, admin);
+            grantSettingsPermission(settings, "CATALOG_SETTINGS_UPDATE");
+            String first = createStatusProduct(admin, fixture, java.util.Map.of("sku", "FIRST", "name", "Uno"));
+            String second = createStatusProduct(admin, fixture, java.util.Map.of("sku", "SECOND", "name", "Dos"));
+            String before = productRows(fixture.tenant());
+            var body = statusBatchPayload("ACTIVE", null, 0, first, second);
+            var reduction = (java.util.concurrent.Callable<io.restassured.response.Response>) () -> patchSettings(settings, admin, """
+                    {"version":0,"reason":"Reducir límite","maxBatchStatusChanges":1}
+                    """);
+            var batch = (java.util.concurrent.Callable<io.restassured.response.Response>)
+                    () -> postStatusBatch(fixture, admin, body);
+            var requests = Executors.newFixedThreadPool(2);
+            try (var holder = fixtures.open()) {
+                int blocker = holdCatalogLock(holder, fixture.tenant());
+                var firstRequest = requests.submit(configurationFirst ? reduction : batch);
+                awaitCatalogWaiter(blocker);
+                var secondRequest = requests.submit(configurationFirst ? batch : reduction);
+                awaitCatalogWaitersForLock(blocker, 2);
+                holder.rollback();
+                var firstResponse = firstRequest.get(8, TimeUnit.SECONDS);
+                var secondResponse = secondRequest.get(8, TimeUnit.SECONDS);
+                (configurationFirst ? firstResponse : secondResponse).then().statusCode(200);
+                if (configurationFirst) {
+                    assertStatusLimitProblem(secondResponse, 1, 2);
+                } else {
+                    firstResponse.then().statusCode(200);
+                }
+            } finally {
+                requests.shutdownNow();
+            }
+            var current = catalogSettings.findSettings(fixture.tenant()).orElseThrow();
+            assertEquals(1, current.limits().maxBatchStatusChanges());
+            assertEquals(1L, current.version());
+            assertEquals(1, settingsAuditCount(settings));
+            assertEquals(configurationFirst ? 0 : 2, statusAuditCount(fixture));
+            if (configurationFirst) {
+                assertEquals(before, productRows(fixture.tenant()));
+            } else {
+                assertEquals(2, transitionedProducts(fixture, "ACTIVE"));
+            }
+        }
+    }
+
+    private static io.restassured.response.ValidatableResponse assertStatusProblem(
+            io.restassured.response.Response response, int status) {
+        var problem = response.then().statusCode(status).contentType("application/problem+json").body("status", is(status));
+        assertFalse(response.jsonPath().getString("title").isBlank());
+        assertFalse(response.jsonPath().getString("message").isBlank());
+        assertEquals(response.jsonPath().getString("detail"), response.jsonPath().getString("message"));
+        UUID.fromString(response.jsonPath().getString("correlationId"));
+        return problem;
+    }
+
+    private static void assertStatusLimitProblem(io.restassured.response.Response response, int maxAllowed, int requestedCount) {
+        assertStatusProblem(response, 422).body("code", is("BATCH_LIMIT_EXCEEDED"))
+                .body("maxAllowed", is(maxAllowed)).body("requestedCount", is(requestedCount));
+        assertFalse(response.jsonPath().getMap("").containsKey("conflicts"));
+    }
+
+    private static java.util.Map<String, Object> statusBatchPayload(String target, String reason, long version,
+                                                                    String... ids) {
+        var payload = new java.util.HashMap<String, Object>();
+        payload.put("target", target);
+        payload.put("items", java.util.Arrays.stream(ids)
+                .map(id -> java.util.Map.of("productId", id, "version", version)).toList());
+        if (reason != null) payload.put("reason", reason);
+        return payload;
+    }
+
+    private static io.restassured.response.Response postStatusBatch(StatusFixture tenant, String token,
+                                                                    java.util.Map<String, Object> body) {
+        return given().auth().oauth2(token).contentType("application/json").body(body)
+                .post(tenant.products() + "/status-changes");
+    }
+
+    private int statusAuditCount(StatusFixture fixture) throws Exception {
+        return sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND action='PRODUCT_STATUS_CHANGED'",
+                fixture.tenant());
+    }
+
+    private int transitionedProducts(StatusFixture fixture, String target) throws Exception {
+        return sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND status=? AND version=1",
+                fixture.tenant(), target);
+    }
+
+    @Test
+    void publicationEndpointsExposeContractsAndProtectLimits() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        String outsider = token(KeycloakRealmResource.OTHER, "commercecore-api");
+        var fixture = statusFixture(admin);
+        String first = createStatusProduct(admin, fixture, java.util.Map.of("sku", "PUB1", "name", "First"));
+        String second = createStatusProduct(admin, fixture, java.util.Map.of("sku", "PUB2", "name", "Second"));
+        try (var connection = fixtures.open(); var grant = connection.prepareStatement("""
+                INSERT INTO role_permission (tenant_id,role_id,permission_code)
+                SELECT tenant_id,role_id,'PRODUCT_PUBLISH' FROM app_role WHERE tenant_id=? AND code='CATALOG_MANAGER'
+                """); var activate = connection.prepareStatement("UPDATE product SET status='ACTIVE' WHERE tenant_id=?");
+                var limit = connection.prepareStatement("UPDATE tenant_catalog_settings SET max_batch_publish=1 WHERE tenant_id=?")) {
+            grant.setObject(1, fixture.tenant()); grant.executeUpdate();
+            activate.setObject(1, fixture.tenant()); activate.executeUpdate();
+            limit.setObject(1, fixture.tenant()); limit.executeUpdate();
+        }
+        String single = fixture.products() + "/" + first + "/publication";
+        String batch = fixture.products() + "/publication-changes";
+        String singleBody = "{\"action\":\"PUBLISH\",\"version\":0}";
+        given().contentType("application/json").body(singleBody).patch(single).then().statusCode(401).header("WWW-Authenticate", org.hamcrest.Matchers.containsString("Bearer"));
+        given().auth().oauth2(admin).contentType("application/json").body("{").patch(single).then().statusCode(400).body("title", org.hamcrest.Matchers.notNullValue()).body("message", org.hamcrest.Matchers.notNullValue());
+        given().auth().oauth2(outsider).contentType("application/json").body(singleBody).patch(single).then().statusCode(404);
+        given().auth().oauth2(admin).contentType("application/json").body(singleBody)
+                .patch(fixture.products() + "/bad/publication").then().statusCode(400);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"action\":\"PUBLISH\",\"version\":0,\"unexpected\":true}").patch(single).then().statusCode(400);
+        String correlation = given().auth().oauth2(admin).contentType("application/json").body(singleBody).patch(single).then().statusCode(200).extract().path("correlationId");
+        UUID.fromString(correlation);
+        given().auth().oauth2(admin).contentType("application/json").body(singleBody).patch(single).then().statusCode(409)
+                .body("conflicts.size()", is(2)).body("title", org.hamcrest.Matchers.notNullValue()).body("message", org.hamcrest.Matchers.notNullValue());
+        String two = "{\"action\":\"PUBLISH\",\"items\":[{\"productId\":\"" + first + "\",\"version\":1},{\"productId\":\"" + second + "\",\"version\":0}]}";
+        given().auth().oauth2(admin).contentType("application/json").body(two).post(batch).then().statusCode(422)
+                .body("code", is("BATCH_LIMIT_EXCEEDED")).body("maxAllowed", is(1)).body("requestedCount", is(2))
+                .body("title", org.hamcrest.Matchers.notNullValue()).body("message", org.hamcrest.Matchers.notNullValue());
+        String one = "{\"action\":\"PUBLISH\",\"items\":[{\"productId\":\"" + second + "\",\"version\":0}]}";
+        UUID.fromString(given().auth().oauth2(admin).contentType("application/json").body(one).post(batch).then().statusCode(200).extract().path("correlationId"));
+        var openapi = new ObjectMapper().readTree(given().accept("application/json").get("/q/openapi?format=json").then().statusCode(200).extract().asString());
+        assertTrue(openapi.path("paths").path("/api/v1/tenants/{tenantId}/products/{productId}/publication").has("patch"));
+        assertTrue(openapi.path("paths").path("/api/v1/tenants/{tenantId}/products/publication-changes").has("post"));
+    }
+
+    @Test
+    void publicationPendingSecurityAndPrecedenceChecks() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        String outsider = token(KeycloakRealmResource.OTHER, "commercecore-api");
+        var local = statusFixture(admin);
+        var foreign = statusFixture(admin);
+        String own = createStatusProduct(admin, local, java.util.Map.of("sku", "OWN", "name", "Own"));
+        String other = createStatusProduct(admin, foreign, java.util.Map.of("sku", "OTHER", "name", "Foreign"));
+        try (var c = fixtures.open(); var grant = c.prepareStatement("INSERT INTO role_permission (tenant_id,role_id,permission_code) SELECT tenant_id,role_id,'PRODUCT_PUBLISH' FROM app_role WHERE tenant_id=? AND code='CATALOG_MANAGER'");
+             var activate = c.prepareStatement("UPDATE product SET status='ACTIVE' WHERE tenant_id=?");
+             var limit = c.prepareStatement("UPDATE tenant_catalog_settings SET max_batch_publish=1 WHERE tenant_id=?")) {
+            grant.setObject(1, local.tenant()); grant.executeUpdate();
+            activate.setObject(1, local.tenant()); activate.executeUpdate();
+            limit.setObject(1, local.tenant()); limit.executeUpdate();
+        }
+        String path = local.products() + "/publication-changes";
+        given().contentType("application/json").body("{").post(path).then().statusCode(401);
+        given().auth().oauth2(outsider).contentType("application/json").body("{").post(path).then().statusCode(400);
+        var mapper = new ObjectMapper();
+        String own2 = createStatusProduct(admin, local, java.util.Map.of("sku", "OWN2", "name", "Own2"));
+        String before = productRows(local.tenant());
+        String missing = UUID.randomUUID().toString();
+        var body = mapper.createObjectNode().put("action", "PUBLISH");
+        var items = body.putArray("items");
+        items.addObject().put("productId", own).put("version", 1);
+        var otherItem = items.addObject().put("productId", other).put("version", 0);
+        var denied = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(given().auth().oauth2(admin).contentType("application/json").body(body.toString()).post(path).then().statusCode(404).extract().asString());
+        otherItem.put("productId", missing);
+        var absent = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(given().auth().oauth2(admin).contentType("application/json").body(body.toString()).post(path).then().statusCode(404).extract().asString());
+        denied.remove("correlationId"); absent.remove("correlationId");
+        assertEquals(absent, denied);
+        assertFalse(denied.toString().contains(other));
+        assertFalse(denied.toString().contains("conflicts"));
+        otherItem.put("productId", own2);
+        given().auth().oauth2(admin).contentType("application/json").body(body.toString()).post(path).then().statusCode(422);
+        assertEquals(before, productRows(local.tenant()));
+    }
+
+    @Test
+    void publicationOpenApiSchemasDescribeRequestsResponsesAndErrors() throws Exception {
+        var doc = new ObjectMapper().readTree(given().queryParam("format", "json").get("/q/openapi").then().statusCode(200).extract().asString());
+        String root = "/api/v1/tenants/{tenantId}/products";
+        for (var entry : java.util.Map.of(root + "/{productId}/publication", "patch", root + "/publication-changes", "post").entrySet()) {
+            var operation = doc.path("paths").path(entry.getKey()).path(entry.getValue());
+            assertTrue(operation.isObject());
+            assertEquals(java.util.Set.of("bearerAuth"), fields(operation.path("security").get(0)));
+            var request = priceSchema(doc, operation.path("requestBody").path("content").path("application/json").path("schema"));
+            assertEquals(entry.getValue().equals("patch") ? java.util.Set.of("action", "version") : java.util.Set.of("action", "items"), stringValues(request.path("required")));
+            var action = priceSchema(doc, request.path("properties").path("action"));
+            assertEquals(java.util.Set.of("PUBLISH", "UNPUBLISH", "REPUBLISH"), stringValues(action.path("enum")));
+            if (entry.getValue().equals("post")) {
+                var item = priceSchema(doc, request.path("properties").path("items").path("items"));
+                assertEquals(java.util.Set.of("productId", "version"), stringValues(item.path("required")));
+                assertLimitProblemSchema(doc, priceSchema(doc, operation.path("responses").path("422").path("content").path("application/problem+json").path("schema")));
+            }
+            var success = priceSchema(doc, operation.path("responses").path("200").path("content").path("application/json").path("schema"));
+            assertFields(success, "correlationId");
+            for (String code : java.util.List.of("400", "401", "404", "500", "503")) {
+                var error = priceSchema(doc, operation.path("responses").path(code).path("content").path("application/problem+json").path("schema"));
+                assertTrue(stringValues(error.path("required")).containsAll(java.util.Set.of("title", "message")));
+            }
+            var conflict = priceSchema(doc, operation.path("responses").path("409").path("content").path("application/problem+json").path("schema"));
+            assertTrue(conflict.path("properties").has("conflicts"));
+            assertTrue(stringValues(conflict.path("required")).contains("conflicts"));
+            var item = priceSchema(doc, conflict.path("properties").path("conflicts").path("items"));
+            assertEquals(java.util.Set.of("productId", "code"), stringValues(item.path("required")));
+            var codes = priceSchema(doc, item.path("properties").path("code"));
+            assertTrue(stringValues(codes.path("enum")).containsAll(java.util.Set.of("VERSION_CONFLICT", "CONCURRENT_MODIFICATION", "PRODUCT_NOT_ACTIVE")));
+        }
+    }
+
+    @Test
+    void publicationAuditFailureReturnsSanitized500AndRollsBack() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        var fixture = statusFixture(admin);
+        String product = createStatusProduct(admin, fixture, java.util.Map.of("sku", "FAIL", "name", "Fail"));
+        String constraint = "reject_pub_" + UUID.randomUUID().toString().replace("-", "");
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO role_permission (tenant_id,role_id,permission_code) SELECT tenant_id,role_id,'PRODUCT_PUBLISH' FROM app_role WHERE tenant_id='" + fixture.tenant() + "' AND code='CATALOG_MANAGER'");
+            s.executeUpdate("UPDATE product SET status='ACTIVE' WHERE product_id='" + product + "'");
+            s.executeUpdate("ALTER TABLE audit_event ADD CONSTRAINT " + constraint + " CHECK (entity_id <> '" + product + "' OR action <> 'PRODUCT_PUBLISHED')");
+        }
+        try {
+            var response = given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"PUBLISH\",\"version\":0}")
+                    .patch(fixture.products() + "/" + product + "/publication").then().statusCode(500).extract().asString();
+            var error = new ObjectMapper().readTree(response);
+            assertEquals("Error interno", error.path("title").asText());
+            assertEquals("No se pudo completar la operación.", error.path("message").asText());
+            UUID.fromString(error.path("correlationId").asText());
+            assertFalse(response.contains(constraint)); assertFalse(response.contains("SQLException"));
+            assertFalse(response.contains("INSERT")); assertFalse(response.contains(admin));
+            assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND version=0 AND NOT published AND NOT ever_published", fixture.tenant(), UUID.fromString(product)));
+            assertEquals(0, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action='PRODUCT_PUBLISHED'", fixture.tenant(), UUID.fromString(product)));
+        } finally {
+            try (var c = fixtures.open(); var s = c.createStatement()) { s.executeUpdate("ALTER TABLE audit_event DROP CONSTRAINT " + constraint); }
+        }
+    }
+
+    @Test
+    void publicationFunctionalMatrixThroughHttp() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        var fixture = statusFixture(admin);
+        String product = createStatusProduct(admin, fixture, java.util.Map.of("sku", "MATRIX", "name", "Matrix"));
+        String parent = createStatusProduct(admin, fixture, java.util.Map.of("type", "VARIABLE", "name", "Parent"));
+        String variant = createStatusProduct(admin, fixture, java.util.Map.of("type", "VARIANT", "parentId", parent,
+                "sku", "VARIANT", "name", "Variant", "attributes", java.util.Map.of("size", "M")));
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO role_permission (tenant_id,role_id,permission_code) SELECT tenant_id,role_id,p.code FROM app_role CROSS JOIN (VALUES ('PRODUCT_PUBLISH'),('PRODUCT_UNPUBLISH'),('PRODUCT_REPUBLISH')) AS p(code) WHERE tenant_id='" + fixture.tenant() + "' AND app_role.code='CATALOG_MANAGER'");
+            s.executeUpdate("UPDATE product SET status='ACTIVE',sale_price=19.5,sale_price_configured=true,cost_price=8 WHERE product_id='" + variant + "'");
+        }
+        String single = fixture.products() + "/" + product + "/publication";
+        String[] actions = {"PUBLISH", "UNPUBLISH", "REPUBLISH"};
+        boolean[][] states = {{false, false}, {true, true}, {false, true}};
+        String[][] conflicts = {{null, "ALREADY_PUBLISHED", "REPUBLISH_REQUIRED"},
+                {"NEVER_PUBLISHED", null, "ALREADY_UNPUBLISHED"}, {"NEVER_PUBLISHED", "ALREADY_PUBLISHED", null}};
+        for (int a = 0; a < actions.length; a++) {
+            for (int state = 0; state < states.length; state++) {
+                try (var c = fixtures.open(); var s = c.prepareStatement("UPDATE product SET status='ACTIVE',published=?,ever_published=?,version=0 WHERE product_id=?")) {
+                    s.setBoolean(1, states[state][0]); s.setBoolean(2, states[state][1]); s.setObject(3, UUID.fromString(product)); s.executeUpdate();
+                }
+                String body = "{\"action\":\"" + actions[a] + "\",\"version\":0,\"reason\":\" Motivo \"}";
+                var result = given().auth().oauth2(admin).contentType("application/json").body(body).patch(single).then();
+                if (conflicts[a][state] == null) {
+                    String correlation = result.statusCode(200).extract().path("correlationId");
+                    assertEquals(1, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND correlation_id=? AND after_data->>'reason'='Motivo'", fixture.tenant(), UUID.fromString(product), correlation));
+                    assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE product_id=? AND version=1 AND ever_published", UUID.fromString(product)));
+                } else {
+                    result.statusCode(409).body("conflicts[0].code", is(conflicts[a][state]));
+                    assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE product_id=? AND version=0", UUID.fromString(product)));
+                }
+            }
+            for (String status : java.util.List.of("DRAFT", "PENDING_RECEIPT", "INACTIVE", "ARCHIVED")) {
+                try (var c = fixtures.open(); var s = c.prepareStatement("UPDATE product SET status=?,published=false,version=0 WHERE product_id=?")) {
+                    s.setString(1, status); s.setObject(2, UUID.fromString(product)); s.executeUpdate();
+                }
+                given().auth().oauth2(admin).contentType("application/json")
+                        .body("{\"action\":\"" + actions[a] + "\",\"version\":0,\"reason\":\"Motivo\"}")
+                        .patch(single).then().statusCode(409).body("conflicts[0].code", is("PRODUCT_NOT_ACTIVE"));
+            }
+        }
+        String variantPath = fixture.products() + "/" + variant + "/publication";
+        given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"PUBLISH\",\"version\":0}")
+                .patch(variantPath).then().statusCode(200);
+        assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE product_id=? AND status='DRAFT' AND version=0 AND NOT published", UUID.fromString(parent)));
+        assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE product_id=? AND status='ACTIVE' AND version=1 AND published AND sale_price=19.5 AND cost_price=8", UUID.fromString(variant)));
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE product SET status='ACTIVE' WHERE product_id='" + parent + "'");
+            s.executeUpdate("UPDATE product SET published=false WHERE product_id='" + variant + "'");
+        }
+        given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"PUBLISH\",\"version\":0}")
+                .patch(fixture.products() + "/" + parent + "/publication").then().statusCode(200);
+        assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE product_id=? AND version=1 AND NOT published AND sale_price=19.5 AND cost_price=8", UUID.fromString(variant)));
+    }
+
+    @Test
+    void publicationBatchesEnforceActionPermissionsLimitsReasonsAndAtomicity() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        var fixture = statusFixture(admin);
+        String first = createStatusProduct(admin, fixture, java.util.Map.of("sku", "BATCH1", "name", "First"));
+        String second = createStatusProduct(admin, fixture, java.util.Map.of("sku", "BATCH2", "name", "Second"));
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO role_permission (tenant_id,role_id,permission_code) SELECT tenant_id,role_id,'PRODUCT_PUBLISH' FROM app_role WHERE tenant_id='" + fixture.tenant() + "' AND code='CATALOG_MANAGER'");
+            s.executeUpdate("UPDATE product SET status='ACTIVE' WHERE tenant_id='" + fixture.tenant() + "'");
+            s.executeUpdate("UPDATE tenant_catalog_settings SET max_batch_publish=2,max_batch_unpublish=1,max_batch_republish=1 WHERE tenant_id='" + fixture.tenant() + "'");
+        }
+        String batch = fixture.products() + "/publication-changes";
+        String items = "[{\"productId\":\"" + first + "\",\"version\":0},{\"productId\":\"" + second + "\",\"version\":0}]";
+        String correlation = given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"action\":\"PUBLISH\",\"items\":" + items + "}").post(batch).then().statusCode(200).extract().path("correlationId");
+        assertEquals(2, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND correlation_id=? AND action='PRODUCT_PUBLISHED'", fixture.tenant(), correlation));
+        for (String action : java.util.List.of("UNPUBLISH", "REPUBLISH")) {
+            given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"" + action + "\",\"version\":1,\"reason\":\"reason\"}")
+                    .patch(fixture.products() + "/" + first + "/publication").then().statusCode(404);
+        }
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE role_permission SET permission_code='PRODUCT_UNPUBLISH' WHERE tenant_id='" + fixture.tenant() + "' AND permission_code='PRODUCT_PUBLISH'");
+        }
+        String firstPath = fixture.products() + "/" + first + "/publication";
+        given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"UNPUBLISH\",\"version\":1,\"reason\":\"   \"}").patch(firstPath).then().statusCode(400);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("action", "UNPUBLISH", "version", 1, "reason", "a".repeat(501))).patch(firstPath).then().statusCode(400);
+        String currentItems = items.replace("\"version\":0", "\"version\":1");
+        given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"UNPUBLISH\",\"reason\":\"reason\",\"items\":" + currentItems + "}").post(batch).then().statusCode(422).body("maxAllowed", is(1));
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("action", "UNPUBLISH", "version", 1, "reason", "a".repeat(500))).patch(firstPath).then().statusCode(200);
+        assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE product_id=? AND NOT published AND ever_published AND version=2", UUID.fromString(first)));
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE role_permission SET permission_code='PRODUCT_REPUBLISH' WHERE tenant_id='" + fixture.tenant() + "' AND permission_code='PRODUCT_UNPUBLISH'");
+        }
+        given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"REPUBLISH\",\"items\":" + currentItems + ",\"reason\":\"reason\"}").post(batch).then().statusCode(422).body("maxAllowed", is(1));
+        given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"REPUBLISH\",\"version\":2}").patch(firstPath).then().statusCode(400);
+        given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"REPUBLISH\",\"version\":2,\"reason\":\"reason\"}").patch(firstPath).then().statusCode(200);
+        assertEquals(1, sqlCount("SELECT count(*) FROM product WHERE product_id=? AND published AND ever_published AND version=3", UUID.fromString(first)));
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE role_permission SET permission_code='PRODUCT_UNPUBLISH' WHERE tenant_id='" + fixture.tenant() + "' AND permission_code='PRODUCT_REPUBLISH'");
+            s.executeUpdate("UPDATE tenant_catalog_settings SET max_batch_unpublish=2,max_batch_republish=2 WHERE tenant_id='" + fixture.tenant() + "'");
+        }
+        String mixed = "[{\"productId\":\"" + first + "\",\"version\":3},{\"productId\":\"" + second + "\",\"version\":0}]";
+        given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"UNPUBLISH\",\"reason\":\"reason\",\"items\":" + mixed + "}")
+                .post(batch).then().statusCode(409).body("conflicts[0].code", is("VERSION_CONFLICT"));
+        assertEquals(2, sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND published AND ever_published", fixture.tenant()));
+        String ready = mixed.replace("\"version\":0", "\"version\":1");
+        String hiddenCorrelation = given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"UNPUBLISH\",\"reason\":\"reason\",\"items\":" + ready + "}")
+                .post(batch).then().statusCode(200).extract().path("correlationId");
+        assertEquals(2, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND correlation_id=? AND action='PRODUCT_UNPUBLISHED'", fixture.tenant(), hiddenCorrelation));
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE role_permission SET permission_code='PRODUCT_REPUBLISH' WHERE tenant_id='" + fixture.tenant() + "' AND permission_code='PRODUCT_UNPUBLISH'");
+        }
+        String hidden = ready.replace("\"version\":3", "\"version\":4").replace("\"version\":1", "\"version\":2");
+        String republishCorrelation = given().auth().oauth2(admin).contentType("application/json").body("{\"action\":\"REPUBLISH\",\"reason\":\"reason\",\"items\":" + hidden + "}")
+                .post(batch).then().statusCode(200).extract().path("correlationId");
+        assertEquals(2, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND correlation_id=? AND action='PRODUCT_REPUBLISHED'", fixture.tenant(), republishCorrelation));
+    }
+
+    @Test
+    void commercialActorRequiresEachPublicationPermissionThroughHttp() throws Exception {
+        String admin = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        String commercial = token(KeycloakRealmResource.MEMBER, "commercecore-api");
+        UUID actor = provision(commercial);
+        var fixture = statusFixture(admin);
+        addStatusMembership(fixture, actor, true);
+        String product = createStatusProduct(admin, fixture, java.util.Map.of("sku", "COMMERCIAL", "name", "Commercial"));
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE product SET status='ACTIVE' WHERE product_id='" + product + "'");
+            s.executeUpdate("INSERT INTO role_permission (tenant_id,role_id,permission_code) SELECT tenant_id,role_id,'PRODUCT_PUBLISH' FROM app_role WHERE tenant_id='" + fixture.tenant() + "' AND code='CATALOG_MANAGER'");
+        }
+        String path = fixture.products() + "/" + product + "/publication";
+        given().auth().oauth2(commercial).contentType("application/json").body("{\"action\":\"PUBLISH\",\"version\":0}").patch(path).then().statusCode(200);
+        given().auth().oauth2(commercial).contentType("application/json").body("{\"action\":\"UNPUBLISH\",\"version\":1,\"reason\":\"Motivo\"}").patch(path).then().statusCode(404);
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE role_permission SET permission_code='PRODUCT_UNPUBLISH' WHERE tenant_id='" + fixture.tenant() + "' AND permission_code='PRODUCT_PUBLISH'");
+        }
+        given().auth().oauth2(commercial).contentType("application/json").body("{\"action\":\"UNPUBLISH\",\"version\":1,\"reason\":\"Motivo\"}").patch(path).then().statusCode(200);
+        given().auth().oauth2(commercial).contentType("application/json").body("{\"action\":\"REPUBLISH\",\"version\":2,\"reason\":\"Motivo\"}").patch(path).then().statusCode(404);
+        try (var c = fixtures.open(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE role_permission SET permission_code='PRODUCT_REPUBLISH' WHERE tenant_id='" + fixture.tenant() + "' AND permission_code='PRODUCT_UNPUBLISH'");
+        }
+        given().auth().oauth2(commercial).contentType("application/json").body("{\"action\":\"REPUBLISH\",\"version\":2,\"reason\":\"Motivo\"}").patch(path).then().statusCode(200);
+        assertEquals(3, sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND actor_user_id=? AND action IN ('PRODUCT_PUBLISHED','PRODUCT_UNPUBLISHED','PRODUCT_REPUBLISHED')", fixture.tenant(), UUID.fromString(product), actor));
+    }
+
     private record StatusFixture(UUID tenant, String category, String products) { }
 
     private StatusFixture statusFixture(String admin) throws Exception {
+        return statusFixture(admin, CatalogBatchLimits.DEFAULT_LIMIT);
+    }
+
+    private StatusFixture statusFixture(String admin, int limit) throws Exception {
         UUID account = provision(admin);
         var setup = java.util.Map.of("slug", "status-" + UUID.randomUUID(), "legalName", "Empresa",
                 "displayName", "Empresa", "currencyCode", "PEN", "timeZone", "UTC",
-                "initialAdministratorAccountId", account.toString(), "commercialProfiles", java.util.List.of("CATALOG_MANAGER"));
+                "initialAdministratorAccountId", account.toString(), "commercialProfiles", java.util.List.of("CATALOG_MANAGER"),
+                "maxBatchStatusChanges", limit);
         UUID tenant = UUID.fromString(given().auth().oauth2(admin).contentType("application/json").body(setup)
                 .post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId"));
-        try (var connection = dataSource.getConnection(); var grant = connection.prepareStatement("""
+        try (var connection = fixtures.open(); var grant = connection.prepareStatement("""
                 INSERT INTO role_permission (tenant_id,role_id,permission_code)
                 SELECT tenant_id,role_id,'PRODUCT_STATUS_UPDATE' FROM app_role WHERE tenant_id=? AND code='CATALOG_MANAGER'
                 """)) {
@@ -751,7 +1911,7 @@ class OidcPlatformAuthorizationTest {
     }
 
     private String productRows(UUID tenant) throws Exception {
-        try (var connection = dataSource.getConnection(); var query = connection.prepareStatement("""
+        try (var connection = fixtures.open(); var query = connection.prepareStatement("""
                 SELECT jsonb_agg(to_jsonb(p) ORDER BY p.product_id)::text FROM product p WHERE p.tenant_id=?
                 """)) {
             query.setObject(1, tenant);
@@ -774,7 +1934,7 @@ class OidcPlatformAuthorizationTest {
                     "fractionalQuantitiesEnabled",companyFractional);
             UUID tenant=UUID.fromString(given().auth().oauth2(admin).contentType("application/json").body(setup)
                     .post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId"));
-            try (var c=dataSource.getConnection(); var statement=c.prepareStatement("""
+            try (var c=fixtures.open(); var statement=c.prepareStatement("""
                     INSERT INTO role_permission (tenant_id,role_id,permission_code)
                     SELECT tenant_id,role_id,'PRODUCT_PRICE_TIER_READ' FROM app_role
                     WHERE tenant_id=? AND code='PRICE_MANAGER'
@@ -852,7 +2012,7 @@ class OidcPlatformAuthorizationTest {
                 .put(rates+"2026-11-16").then().statusCode(404);
 
         // Future provisioning uses the approved profiles. This fixture isolates each endpoint's permission.
-        try (var c=dataSource.getConnection(); var statement=c.prepareStatement("""
+        try (var c=fixtures.open(); var statement=c.prepareStatement("""
                 INSERT INTO role_permission (tenant_id,role_id,permission_code)
                 SELECT r.tenant_id,r.role_id,p.code FROM app_role r CROSS JOIN
                     (VALUES ('PURCHASE_EXCHANGE_RATE_UPDATE'),('PRODUCT_COST_UPDATE')) AS p(code)
@@ -875,7 +2035,7 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(token).contentType("application/json").body(java.util.Map.of("rate",1))
                 .put(rates+"2026-11-16").then().statusCode(204);
 
-        try (var c=dataSource.getConnection(); var statement=c.prepareStatement("""
+        try (var c=fixtures.open(); var statement=c.prepareStatement("""
                 INSERT INTO role_permission (tenant_id,role_id,permission_code)
                 SELECT r.tenant_id,r.role_id,p.code FROM app_role r CROSS JOIN
                     (VALUES ('PURCHASE_EXCHANGE_RATE_READ'),('PRODUCT_COST_READ')) AS p(code)
@@ -900,7 +2060,7 @@ class OidcPlatformAuthorizationTest {
         otherSetup.put("slug","other-money-"+UUID.randomUUID());
         UUID second=UUID.fromString(given().auth().oauth2(token).contentType("application/json").body(otherSetup)
                 .post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId"));
-        try (var c=dataSource.getConnection(); var statement=c.prepareStatement("""
+        try (var c=fixtures.open(); var statement=c.prepareStatement("""
                 INSERT INTO role_permission (tenant_id,role_id,permission_code)
                 SELECT tenant_id,role_id,'PURCHASE_EXCHANGE_RATE_READ' FROM app_role
                 WHERE tenant_id=? AND code='PRICE_MANAGER'
@@ -915,7 +2075,7 @@ class OidcPlatformAuthorizationTest {
         String function="purchase_audit_function_"+suffix;
         String trigger="purchase_audit_trigger_"+suffix;
         try {
-            try (var c=dataSource.getConnection(); var statement=c.createStatement()) {
+            try (var c=fixtures.open(); var statement=c.createStatement()) {
                 statement.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
                         +"IF NEW.tenant_id='"+tenant+"' AND NEW.action IN ('PURCHASE_EXCHANGE_RATE_UPDATED','PRODUCT_COST_UPDATED') "
                         +"THEN RAISE EXCEPTION 'audit fixture'; END IF; RETURN NEW; END $$");
@@ -929,7 +2089,7 @@ class OidcPlatformAuthorizationTest {
             assertEquals(0,sqlCount("SELECT count(*) FROM purchase_exchange_rate WHERE tenant_id=? AND rate_date=DATE '2026-11-14'",tenant));
             assertEquals(1,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND version=1 AND cost_price=73 AND cost_source_amount=100",tenant,product));
         } finally {
-            try (var c=dataSource.getConnection(); var statement=c.createStatement()) {
+            try (var c=fixtures.open(); var statement=c.createStatement()) {
                 statement.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event");
                 statement.execute("DROP FUNCTION IF EXISTS "+function+"()");
             }
@@ -1039,7 +2199,7 @@ class OidcPlatformAuthorizationTest {
             } else {
                 assertEquals(java.util.Set.of("application/problem+json"), fields(content));
                 var error=priceSchema(document,content.path("application/problem+json").path("schema"));
-                assertFields(error,"type","title","status","detail","instance","correlationId");
+                assertFields(error,"type","title","status","detail","instance","correlationId","message");
                 assertPriceType(error.path("properties").path("type"),"string","uri-reference",false);
                 assertPriceType(error.path("properties").path("title"),"string","",false);
                 assertPriceType(error.path("properties").path("status"),"integer","int32",false);
@@ -1172,7 +2332,7 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(admin).post(base+"/"+membership+"/suspension").then().statusCode(200).body("status",is("SUSPENDED"));
         given().auth().oauth2(admin).post(base+"/"+membership+"/reactivation").then().statusCode(200).body("status",is("ACTIVE"));
         assertEquals(0,sqlCount("SELECT count(*) FROM membership_role WHERE tenant_id=? AND membership_id=?",tenant,UUID.fromString(membership)));
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("UPDATE user_account SET status=? WHERE user_id=?")) {
+        try(var c=fixtures.open(); var q=c.prepareStatement("UPDATE user_account SET status=? WHERE user_id=?")) {
             q.setString(1,"DISABLED"); q.setObject(2,otherAccount); q.executeUpdate();
             given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("accountId",otherAccount.toString())).post(base).then().statusCode(409);
             q.setString(1,"ACTIVE"); q.executeUpdate();
@@ -1180,7 +2340,7 @@ class OidcPlatformAuthorizationTest {
         String suffix=UUID.randomUUID().toString().replace("-","");
         String function="membership_fail_"+suffix, trigger="membership_trigger_"+suffix;
         try {
-            try(var c=dataSource.getConnection(); var st=c.createStatement()) {
+            try(var c=fixtures.open(); var st=c.createStatement()) {
                 st.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id='"+tenant+"' THEN RAISE EXCEPTION 'internal audit failure'; END IF; RETURN NEW; END $$");
                 st.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION "+function+"()");
             }
@@ -1189,20 +2349,20 @@ class OidcPlatformAuthorizationTest {
             assertFalse(failure.asString().contains("internal audit failure"));
             assertEquals(0,sqlCount("SELECT count(*) FROM tenant_membership WHERE tenant_id=? AND user_id=?",tenant,otherAccount));
         } finally {
-            try(var c=dataSource.getConnection(); var st=c.createStatement()) {
+            try(var c=fixtures.open(); var st=c.createStatement()) {
                 st.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event"); st.execute("DROP FUNCTION IF EXISTS "+function+"()");
             }
         }
         UUID own;
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("SELECT membership_id FROM tenant_membership WHERE tenant_id=? AND user_id=?")) {
+        try(var c=fixtures.open(); var q=c.prepareStatement("SELECT membership_id FROM tenant_membership WHERE tenant_id=? AND user_id=?")) {
             q.setObject(1,tenant); q.setObject(2,adminAccount); try(var rows=q.executeQuery()){assertTrue(rows.next());own=rows.getObject(1,UUID.class);}
         }
         given().auth().oauth2(admin).post(base+"/"+own+"/suspension").then().statusCode(404);
         UUID protectedMember=UUID.randomUUID();
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES (?,?,?,'ACTIVE')")) {
+        try(var c=fixtures.open(); var q=c.prepareStatement("INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES (?,?,?,'ACTIVE')")) {
             q.setObject(1,protectedMember); q.setObject(2,tenant); q.setObject(3,otherAccount); q.executeUpdate();
         }
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("INSERT INTO membership_role(tenant_id,membership_id,role_id) SELECT tenant_id,?,role_id FROM app_role WHERE tenant_id=? AND code='TENANT_ADMIN'")) {
+        try(var c=fixtures.open(); var q=c.prepareStatement("INSERT INTO membership_role(tenant_id,membership_id,role_id) SELECT tenant_id,?,role_id FROM app_role WHERE tenant_id=? AND code='TENANT_ADMIN'")) {
             q.setObject(1,protectedMember); q.setObject(2,tenant); q.executeUpdate();
         }
         given().auth().oauth2(admin).post(base+"/"+protectedMember+"/suspension").then().statusCode(404);
@@ -1212,7 +2372,7 @@ class OidcPlatformAuthorizationTest {
         String otherTenant=given().auth().oauth2(admin).contentType("application/json").body(second).post("/api/v1/platform/tenants")
                 .then().statusCode(201).extract().path("tenantId");
         given().auth().oauth2(admin).get("/api/v1/tenants/"+otherTenant+"/memberships").then().statusCode(404);
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("UPDATE tenant SET status='SUSPENDED' WHERE tenant_id=?")) {q.setObject(1,tenant);q.executeUpdate();}
+        try(var c=fixtures.open(); var q=c.prepareStatement("UPDATE tenant SET status='SUSPENDED' WHERE tenant_id=?")) {q.setObject(1,tenant);q.executeUpdate();}
         given().auth().oauth2(admin).get(base).then().statusCode(404);
     }
 
@@ -1228,7 +2388,7 @@ class OidcPlatformAuthorizationTest {
         var response=given().auth().oauth2(platform).contentType("application/json").body(onboarding).post("/api/v1/platform/tenants").then().statusCode(201).extract();
         UUID tenant=UUID.fromString(response.path("tenantId")), adminMember=UUID.fromString(response.path("initialMembershipId"));
         UUID member=UUID.randomUUID(), role=UUID.randomUUID();
-        try(var c=dataSource.getConnection(); var st=c.createStatement()) {
+        try(var c=fixtures.open(); var st=c.createStatement()) {
             st.execute("INSERT INTO tenant_membership(membership_id,tenant_id,user_id,status) VALUES ('"+member+"','"+tenant+"','"+user+"','ACTIVE')");
             st.execute("INSERT INTO app_role(role_id,tenant_id,code,name) VALUES ('"+role+"','"+tenant+"','reader','Reader')");
             st.execute("INSERT INTO role_permission(tenant_id,role_id,permission_code) VALUES ('"+tenant+"','"+role+"','PRODUCT_READ')");
@@ -1249,7 +2409,7 @@ class OidcPlatformAuthorizationTest {
         String suffix=UUID.randomUUID().toString().replace("-","");
         String function="role_http_fail_"+suffix, trigger="role_http_trigger_"+suffix;
         try {
-            try(var c=dataSource.getConnection(); var st=c.createStatement()) {
+            try(var c=fixtures.open(); var st=c.createStatement()) {
                 st.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id='"+tenant+"' THEN RAISE EXCEPTION 'internal audit failure'; END IF; RETURN NEW; END $$");
                 st.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION "+function+"()");
             }
@@ -1258,7 +2418,7 @@ class OidcPlatformAuthorizationTest {
             assertFalse(failed.asString().contains("internal audit failure"));
             assertEquals(0,sqlCount("SELECT count(*) FROM membership_role WHERE tenant_id=? AND membership_id=? AND role_id=?",tenant,member,role));
         } finally {
-            try(var c=dataSource.getConnection(); var st=c.createStatement()) {
+            try(var c=fixtures.open(); var st=c.createStatement()) {
                 st.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event"); st.execute("DROP FUNCTION IF EXISTS "+function+"()");
             }
         }
@@ -1268,13 +2428,13 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(platform).contentType("application/json").body(java.util.List.of("TENANT_MANAGE")).put(roles+"/"+role+"/permissions").then().statusCode(404);
         given().auth().oauth2(platform).contentType("application/json").body(java.util.List.of("PRODUCT_PRICE_UPDATE")).put(roles+"/"+role+"/permissions").then().statusCode(404);
         UUID ownRole;
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("SELECT role_id FROM app_role WHERE tenant_id=? AND code='CATALOG_OPERATOR'")) {
+        try(var c=fixtures.open(); var q=c.prepareStatement("SELECT role_id FROM app_role WHERE tenant_id=? AND code='CATALOG_OPERATOR'")) {
             q.setObject(1,tenant); try(var rows=q.executeQuery()) { assertTrue(rows.next()); ownRole=rows.getObject(1,UUID.class); }
         }
         given().auth().oauth2(platform).contentType("application/json").body(java.util.List.of()).put(roles+"/"+ownRole+"/permissions").then().statusCode(404);
         given().auth().oauth2(platform).put(base+"/memberships/"+adminMember+"/roles/"+role).then().statusCode(404);
         UUID protectedRole;
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("SELECT role_id FROM app_role WHERE tenant_id=? AND code='TENANT_ADMIN'")) {
+        try(var c=fixtures.open(); var q=c.prepareStatement("SELECT role_id FROM app_role WHERE tenant_id=? AND code='TENANT_ADMIN'")) {
             q.setObject(1,tenant); try(var rows=q.executeQuery()) { assertTrue(rows.next()); protectedRole=rows.getObject(1,UUID.class); }
         }
         given().auth().oauth2(platform).contentType("application/json").body(java.util.List.of("PRODUCT_READ"))
@@ -1292,7 +2452,7 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(ordinary).delete(platformPath+adminMember).then().statusCode(403);
         assertEquals(1,sqlCount("SELECT count(*) FROM tenant_membership m JOIN user_account u ON u.user_id=m.user_id JOIN membership_role mr ON mr.tenant_id=m.tenant_id AND mr.membership_id=m.membership_id JOIN app_role r ON r.tenant_id=mr.tenant_id AND r.role_id=mr.role_id WHERE m.tenant_id=? AND m.membership_id=? AND m.status='ACTIVE' AND u.status='ACTIVE' AND r.code='TENANT_ADMIN'",tenant,adminMember));
         given().auth().oauth2(platform).get(roles).then().statusCode(200);
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("UPDATE tenant SET status=? WHERE tenant_id=?")) {
+        try(var c=fixtures.open(); var q=c.prepareStatement("UPDATE tenant SET status=? WHERE tenant_id=?")) {
             q.setString(1,"SUSPENDED"); q.setObject(2,tenant); q.executeUpdate();
             given().auth().oauth2(platform).get(roles).then().statusCode(404);
             assertEquals(1,sqlCount("SELECT count(*) FROM tenant_membership m JOIN user_account u ON u.user_id=m.user_id JOIN membership_role mr ON mr.tenant_id=m.tenant_id AND mr.membership_id=m.membership_id JOIN app_role r ON r.tenant_id=mr.tenant_id AND r.role_id=mr.role_id WHERE m.tenant_id=? AND m.membership_id=? AND m.status='ACTIVE' AND u.status='ACTIVE' AND r.code='TENANT_ADMIN'",tenant,adminMember));
@@ -1353,7 +2513,7 @@ class OidcPlatformAuthorizationTest {
                 .post(base).then().statusCode(409);
         given().auth().oauth2(admin).post(base+"/"+child+"/reactivation").then().statusCode(200).body("status",is("ACTIVE"));
         UUID foreign=UUID.randomUUID();
-        try(var c=dataSource.getConnection();var q=c.prepareStatement("INSERT INTO category(category_id,tenant_id,code,name) VALUES (?,?,?,?)")) {
+        try(var c=fixtures.open();var q=c.prepareStatement("INSERT INTO category(category_id,tenant_id,code,name) VALUES (?,?,?,?)")) {
             q.setObject(1,foreign);q.setObject(2,UUID.fromString(other));q.setString(3,"FOREIGN");q.setString(4,"Foreign");q.executeUpdate();
         }
         given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("parentCategoryId",foreign.toString()))
@@ -1369,7 +2529,7 @@ class OidcPlatformAuthorizationTest {
         } finally {pool.shutdownNow();}
         String suffix=UUID.randomUUID().toString().replace("-","");String function="category_fail_"+suffix,trigger="category_trigger_"+suffix;
         try {
-            try(var c=dataSource.getConnection();var st=c.createStatement()) {
+            try(var c=fixtures.open();var st=c.createStatement()) {
                 st.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id='"+tenant+"' AND NEW.entity_type='CATEGORY' THEN RAISE EXCEPTION 'audit unavailable'; END IF; RETURN NEW; END $$");
                 st.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION "+function+"()");
             }
@@ -1377,11 +2537,11 @@ class OidcPlatformAuthorizationTest {
                     .patch(base+"/"+child); failure.then().statusCode(500);
             assertFalse(failure.asString().contains("audit unavailable"));
             given().auth().oauth2(admin).get(base+"/"+child).then().statusCode(200).body("name",is("Hija editada"));
-        } finally {try(var c=dataSource.getConnection();var st=c.createStatement()) {
+        } finally {try(var c=fixtures.open();var st=c.createStatement()) {
             st.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event");st.execute("DROP FUNCTION IF EXISTS "+function+"()");
         }}
         assertTrue(sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_type='CATEGORY' AND before_data IS NOT NULL AND after_data IS NOT NULL",UUID.fromString(tenant))>0);
-        try(var c=dataSource.getConnection();var q=c.prepareStatement("UPDATE tenant SET status='SUSPENDED' WHERE tenant_id=?")) {q.setObject(1,UUID.fromString(tenant));q.executeUpdate();}
+        try(var c=fixtures.open();var q=c.prepareStatement("UPDATE tenant SET status='SUSPENDED' WHERE tenant_id=?")) {q.setObject(1,UUID.fromString(tenant));q.executeUpdate();}
         given().auth().oauth2(admin).get(base).then().statusCode(404);
     }
 
@@ -1429,7 +2589,7 @@ class OidcPlatformAuthorizationTest {
     }
 
     private java.time.OffsetDateTime categoryUpdatedAt(UUID tenant,UUID category) throws Exception {
-        try(var c=dataSource.getConnection(); var q=c.prepareStatement("SELECT updated_at FROM category WHERE tenant_id=? AND category_id=?")) {
+        try(var c=fixtures.open(); var q=c.prepareStatement("SELECT updated_at FROM category WHERE tenant_id=? AND category_id=?")) {
             q.setObject(1,tenant);q.setObject(2,category);
             try(var rows=q.executeQuery()) { assertTrue(rows.next());return rows.getObject(1,java.time.OffsetDateTime.class); }
         }
@@ -1470,7 +2630,7 @@ class OidcPlatformAuthorizationTest {
                 .post("/api/v1/tenants/"+tenant+"/memberships").then().statusCode(201).extract().path("membershipId");
         given().auth().oauth2(outsider).post("/api/v1/tenants/"+tenant+"/memberships/"+member+"/acceptance").then().statusCode(200);
         UUID viewer;
-        try(var c=dataSource.getConnection();var q=c.prepareStatement("SELECT role_id FROM app_role WHERE tenant_id=? AND code='CATALOG_VIEWER'")){
+        try(var c=fixtures.open();var q=c.prepareStatement("SELECT role_id FROM app_role WHERE tenant_id=? AND code='CATALOG_VIEWER'")){
             q.setObject(1,UUID.fromString(tenant));try(var rows=q.executeQuery()){assertTrue(rows.next());viewer=rows.getObject(1,UUID.class);}
         }
         given().auth().oauth2(admin).put("/api/v1/tenants/"+tenant+"/memberships/"+member+"/roles/"+viewer).then().statusCode(204);
@@ -1495,14 +2655,14 @@ class OidcPlatformAuthorizationTest {
                 .body(java.util.Map.of("categoryId",category,"sku","PUBLICATION-EDIT","name","Antes"))
                 .post(base).then().statusCode(201).extract().path("productId");
         UUID publicationId=UUID.fromString(publicationProduct);
-        try(var connection=dataSource.getConnection();var update=connection.prepareStatement(
+        try(var connection=fixtures.open();var update=connection.prepareStatement(
                 "UPDATE product SET status='ACTIVE',published=true,ever_published=true WHERE tenant_id=? AND product_id=?")) {
             update.setObject(1,tenantId);update.setObject(2,publicationId);assertEquals(1,update.executeUpdate());
         }
         given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"name","Publicado editado"))
                 .patch(base+"/"+publicationProduct).then().statusCode(200).body("name",is("Publicado editado")).body("version",is(1));
         assertEquals(1,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND name='Publicado editado' AND version=1 AND status='ACTIVE' AND published AND ever_published",tenantId,publicationId));
-        try(var connection=dataSource.getConnection();var update=connection.prepareStatement(
+        try(var connection=fixtures.open();var update=connection.prepareStatement(
                 "UPDATE product SET published=false WHERE tenant_id=? AND product_id=?")) {
             update.setObject(1,tenantId);update.setObject(2,publicationId);assertEquals(1,update.executeUpdate());
         }
@@ -1511,13 +2671,13 @@ class OidcPlatformAuthorizationTest {
         assertEquals(1,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND name='Oculto editado' AND version=2 AND status='ACTIVE' AND NOT published AND ever_published",tenantId,publicationId));
         String suffix=UUID.randomUUID().toString().replace("-","");String function="product_fail_"+suffix,trigger="product_trigger_"+suffix;
         try {
-            try(var c=dataSource.getConnection();var st=c.createStatement()){
+            try(var c=fixtures.open();var st=c.createStatement()){
                 st.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id='"+tenant+"' AND NEW.entity_type='PRODUCT' THEN RAISE EXCEPTION 'audit failure'; END IF; RETURN NEW; END $$");
                 st.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION "+function+"()");
             }
             given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",1,"name","No persistir")).patch(base+"/"+id).then().statusCode(500);
             assertEquals(1,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND version=1 AND name<>'No persistir'",tenantId,productId));
-        } finally {try(var c=dataSource.getConnection();var st=c.createStatement()){
+        } finally {try(var c=fixtures.open();var st=c.createStatement()){
             st.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event");st.execute("DROP FUNCTION IF EXISTS "+function+"()");
         }}
         String raceCategory=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","RACE","name","Carrera"))
@@ -1531,9 +2691,9 @@ class OidcPlatformAuthorizationTest {
             int result=productResult.get();assertTrue(result==201 || result==409);assertEquals(200,categoryResult.get());
             assertEquals(result==201?1:0,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND sku_normalized='RACE-SKU'",tenantId));
         } finally {concurrent.shutdownNow();}
-        try(var c=dataSource.getConnection();var q=c.prepareStatement("UPDATE product SET status='ARCHIVED' WHERE tenant_id=? AND product_id=?")){q.setObject(1,tenantId);q.setObject(2,productId);q.executeUpdate();}
+        try(var c=fixtures.open();var q=c.prepareStatement("UPDATE product SET status='ARCHIVED' WHERE tenant_id=? AND product_id=?")){q.setObject(1,tenantId);q.setObject(2,productId);q.executeUpdate();}
         given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",1,"name","Archivado")).patch(base+"/"+id).then().statusCode(409);
-        try(var c=dataSource.getConnection();var q=c.prepareStatement("UPDATE tenant SET status='SUSPENDED' WHERE tenant_id=?")){q.setObject(1,tenantId);q.executeUpdate();}
+        try(var c=fixtures.open();var q=c.prepareStatement("UPDATE tenant SET status='SUSPENDED' WHERE tenant_id=?")){q.setObject(1,tenantId);q.executeUpdate();}
         given().auth().oauth2(admin).get(base).then().statusCode(404);
     }
 
@@ -1551,7 +2711,7 @@ class OidcPlatformAuthorizationTest {
         String otherTenant=given().auth().oauth2(admin).contentType("application/json").body(setup)
                 .post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId");
         UUID tenantId=UUID.fromString(tenant);
-        try(var c=dataSource.getConnection();var statement=c.prepareStatement("""
+        try(var c=fixtures.open();var statement=c.prepareStatement("""
                 INSERT INTO role_permission(tenant_id,role_id,permission_code)
                 SELECT tenant_id,role_id,p.code FROM app_role
                 CROSS JOIN (VALUES ('PRODUCT_PRICE_TIER_READ'),('PRODUCT_COST_READ'),('PRODUCT_COST_UPDATE')) p(code)
@@ -1635,7 +2795,7 @@ class OidcPlatformAuthorizationTest {
                 "currencyCode","PEN","timeZone","UTC","initialAdministratorAccountId",account.toString(),
                 "commercialProfiles",java.util.List.of("CATALOG_MANAGER","PRICE_MANAGER"));
         String tenant=given().auth().oauth2(admin).contentType("application/json").body(setup).post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId");
-        try(var c=dataSource.getConnection();var s=c.prepareStatement("INSERT INTO role_permission(tenant_id,role_id,permission_code) SELECT tenant_id,role_id,p.code FROM app_role CROSS JOIN (VALUES ('PRODUCT_PRICE_TIER_READ'),('PRODUCT_COST_READ'),('PRODUCT_COST_UPDATE')) AS p(code) WHERE tenant_id=? AND app_role.code='PRICE_MANAGER'")){
+        try(var c=fixtures.open();var s=c.prepareStatement("INSERT INTO role_permission(tenant_id,role_id,permission_code) SELECT tenant_id,role_id,p.code FROM app_role CROSS JOIN (VALUES ('PRODUCT_PRICE_TIER_READ'),('PRODUCT_COST_READ'),('PRODUCT_COST_UPDATE')) AS p(code) WHERE tenant_id=? AND app_role.code='PRICE_MANAGER'")){
             s.setObject(1,UUID.fromString(tenant));s.executeUpdate();
         }
         String base="/api/v1/tenants/"+tenant;
@@ -1645,7 +2805,7 @@ class OidcPlatformAuthorizationTest {
         String other=token(KeycloakRealmResource.OTHER,"commercecore-api");UUID otherAccount=provision(other);
         var otherSetup=new java.util.HashMap<>(setup);otherSetup.put("slug","other-prices-"+UUID.randomUUID());otherSetup.put("initialAdministratorAccountId",otherAccount.toString());
         String otherTenant=given().auth().oauth2(admin).contentType("application/json").body(otherSetup).post("/api/v1/platform/tenants").then().statusCode(201).extract().path("tenantId");
-        try(var c=dataSource.getConnection();var s=c.prepareStatement("INSERT INTO role_permission(tenant_id,role_id,permission_code) SELECT tenant_id,role_id,p.code FROM app_role CROSS JOIN (VALUES ('PRODUCT_PRICE_TIER_READ'),('PRODUCT_COST_READ')) p(code) WHERE tenant_id=? AND app_role.code='PRICE_MANAGER'")){s.setObject(1,UUID.fromString(otherTenant));s.executeUpdate();}
+        try(var c=fixtures.open();var s=c.prepareStatement("INSERT INTO role_permission(tenant_id,role_id,permission_code) SELECT tenant_id,role_id,p.code FROM app_role CROSS JOIN (VALUES ('PRODUCT_PRICE_TIER_READ'),('PRODUCT_COST_READ')) p(code) WHERE tenant_id=? AND app_role.code='PRICE_MANAGER'")){s.setObject(1,UUID.fromString(otherTenant));s.executeUpdate();}
         String foreignPath="/api/v1/tenants/"+otherTenant+"/products/"+product+"/prices";
         for(String suffix:java.util.List.of("/cost","/tiers","/quote?quantity=6")){
             var denied=given().auth().oauth2(other).get(path+suffix).then().statusCode(404).extract().response();
@@ -1695,7 +2855,7 @@ class OidcPlatformAuthorizationTest {
         } finally {runners.shutdownNow();}
         String suffix=UUID.randomUUID().toString().replace("-","");String function="price_audit_fail_"+suffix,trigger="price_audit_trigger_"+suffix;
         try {
-            try(var c=dataSource.getConnection();var s=c.createStatement()){
+            try(var c=fixtures.open();var s=c.createStatement()){
                 s.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id='"+tenant+"' AND NEW.action IN ('PRODUCT_SALE_PRICES_UPDATED','PRODUCT_COST_UPDATED') THEN RAISE EXCEPTION 'audit test failure'; END IF; RETURN NEW; END $$");
                 s.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION "+function+"()");
             }
@@ -1705,7 +2865,7 @@ class OidcPlatformAuthorizationTest {
             given().auth().oauth2(admin).get(path+"/tiers").then().statusCode(200).body("size()",is(1));
             given().auth().oauth2(admin).get(path+"/cost").then().statusCode(200).body("cost",org.hamcrest.Matchers.nullValue());
             given().auth().oauth2(admin).queryParam("quantity",6).get(path+"/quote").then().statusCode(200).body("unitPrice",is(7.0f));
-        } finally {try(var c=dataSource.getConnection();var s=c.createStatement()){s.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event");s.execute("DROP FUNCTION IF EXISTS "+function+"()");}}
+        } finally {try(var c=fixtures.open();var s=c.createStatement()){s.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event");s.execute("DROP FUNCTION IF EXISTS "+function+"()");}}
         int auditBefore=sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action='PRODUCT_SALE_PRICES_UPDATED'",UUID.fromString(tenant),UUID.fromString(product));
         var startDistinct=new java.util.concurrent.CountDownLatch(1);var writers=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
@@ -1737,7 +2897,7 @@ class OidcPlatformAuthorizationTest {
             assertEquals(countBefore+1,sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action IN ('PRODUCT_SALE_PRICES_UPDATED','PRODUCT_COST_UPDATED')",UUID.fromString(tenant),UUID.fromString(product)));
             assertEquals(1,sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action=? AND (after_data ->> ?)::numeric = ?",UUID.fromString(tenant),UUID.fromString(product),saleResult==204?"PRODUCT_SALE_PRICES_UPDATED":"PRODUCT_COST_UPDATED",saleResult==204?"retailPrice":"cost",new java.math.BigDecimal(saleResult==204?"50":"17")));
         } finally {both.shutdownNow();}
-        try(var c=dataSource.getConnection();var s=c.prepareStatement("UPDATE product SET status='ARCHIVED' WHERE tenant_id=? AND product_id=?")){
+        try(var c=fixtures.open();var s=c.prepareStatement("UPDATE product SET status='ARCHIVED' WHERE tenant_id=? AND product_id=?")){
             s.setObject(1,UUID.fromString(tenant));s.setObject(2,UUID.fromString(product));s.executeUpdate();
         }
         given().auth().oauth2(admin).contentType("application/json").body("{\"version\":6,\"cost\":1}").put(path+"/cost").then().statusCode(409);
@@ -1749,7 +2909,7 @@ class OidcPlatformAuthorizationTest {
         long matrixVersion=1;
         String[] permissions={"PRODUCT_READ","PRODUCT_PRICE_TIER_READ","PRODUCT_COST_READ","PRODUCT_PRICE_UPDATE","PRODUCT_COST_UPDATE"};
         for(String permission:permissions){
-            try(var c=dataSource.getConnection()){
+            try(var c=fixtures.open()){
                 try(var d=c.prepareStatement("DELETE FROM role_permission WHERE tenant_id=? AND role_id IN (SELECT role_id FROM app_role WHERE tenant_id=? AND code IN ('PRICE_MANAGER','CATALOG_MANAGER')) AND permission_code IN ('PRODUCT_READ','PRODUCT_PRICE_TIER_READ','PRODUCT_COST_READ','PRODUCT_PRICE_UPDATE','PRODUCT_COST_UPDATE')")){d.setObject(1,tenantId);d.setObject(2,tenantId);d.executeUpdate();}
                 try(var s=c.prepareStatement("INSERT INTO role_permission(tenant_id,role_id,permission_code) SELECT tenant_id,role_id,? FROM app_role WHERE tenant_id=? AND code='PRICE_MANAGER'")){s.setString(1,permission);s.setObject(2,tenantId);s.executeUpdate();}
             }
@@ -1762,14 +2922,14 @@ class OidcPlatformAuthorizationTest {
             given().auth().oauth2(admin).contentType("application/json").body("{\"version\":"+matrixVersion+",\"cost\":1}").put(matrixPath+"/cost").then().statusCode(permission.equals("PRODUCT_COST_UPDATE")?204:404);
             if(permission.equals("PRODUCT_COST_UPDATE"))matrixVersion++;
         }
-        try(var c=dataSource.getConnection();var s=c.prepareStatement("UPDATE role_permission SET permission_code='PRODUCT_COST_READ' WHERE tenant_id=? AND permission_code='PRODUCT_COST_UPDATE'")){s.setObject(1,tenantId);s.executeUpdate();}
+        try(var c=fixtures.open();var s=c.prepareStatement("UPDATE role_permission SET permission_code='PRODUCT_COST_READ' WHERE tenant_id=? AND permission_code='PRODUCT_COST_UPDATE'")){s.setObject(1,tenantId);s.executeUpdate();}
         given().auth().oauth2(admin).get(path+"/cost").then().statusCode(200);
-        try(var c=dataSource.getConnection();var s=c.prepareStatement("UPDATE user_account SET status='DISABLED' WHERE user_id=?")){s.setObject(1,account);s.executeUpdate();}
+        try(var c=fixtures.open();var s=c.prepareStatement("UPDATE user_account SET status='DISABLED' WHERE user_id=?")){s.setObject(1,account);s.executeUpdate();}
         try {given().auth().oauth2(admin).get(path+"/cost").then().statusCode(404);}
-        finally {try(var c=dataSource.getConnection();var s=c.prepareStatement("UPDATE user_account SET status='ACTIVE' WHERE user_id=?")){s.setObject(1,account);s.executeUpdate();}}
-        try(var c=dataSource.getConnection();var s=c.prepareStatement("UPDATE tenant_membership SET status='SUSPENDED' WHERE tenant_id=? AND user_id=?")){s.setObject(1,tenantId);s.setObject(2,account);s.executeUpdate();}
+        finally {try(var c=fixtures.open();var s=c.prepareStatement("UPDATE user_account SET status='ACTIVE' WHERE user_id=?")){s.setObject(1,account);s.executeUpdate();}}
+        try(var c=fixtures.open();var s=c.prepareStatement("UPDATE tenant_membership SET status='SUSPENDED' WHERE tenant_id=? AND user_id=?")){s.setObject(1,tenantId);s.setObject(2,account);s.executeUpdate();}
         try {given().auth().oauth2(admin).get(path+"/cost").then().statusCode(404);}
-        finally {try(var c=dataSource.getConnection();var s=c.prepareStatement("UPDATE tenant_membership SET status='ACTIVE' WHERE tenant_id=? AND user_id=?")){s.setObject(1,tenantId);s.setObject(2,account);s.executeUpdate();}}
+        finally {try(var c=fixtures.open();var s=c.prepareStatement("UPDATE tenant_membership SET status='ACTIVE' WHERE tenant_id=? AND user_id=?")){s.setObject(1,tenantId);s.setObject(2,account);s.executeUpdate();}}
         given().get(path).then().statusCode(401);
     }
 
@@ -1785,7 +2945,7 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(missingActor).post(base+first+"/"+target).then().statusCode(403);
         given().auth().oauth2(admin).post(base+first+"/"+UUID.randomUUID()).then().statusCode(403);
         given().auth().oauth2(admin).queryParam("profile","ALL").post(base+first+"/"+target).then().statusCode(400);
-        try(var c=dataSource.getConnection(); var s=c.prepareStatement("UPDATE user_account SET status=? WHERE user_id=?")) {
+        try(var c=fixtures.open(); var s=c.prepareStatement("UPDATE user_account SET status=? WHERE user_id=?")) {
             s.setString(1,"DISABLED"); s.setObject(2,target); s.executeUpdate();
             given().auth().oauth2(admin).post(base+first+"/"+target).then().statusCode(403);
             s.setString(1,"ACTIVE"); s.setObject(2,target); s.executeUpdate();
@@ -1794,7 +2954,7 @@ class OidcPlatformAuthorizationTest {
             s.setString(1,"ACTIVE"); s.setObject(2,actor); s.executeUpdate();
         }
         UUID businessTenant=UUID.randomUUID(), businessRole=UUID.randomUUID(), businessMembership=UUID.randomUUID();
-        try(var c=dataSource.getConnection(); var s=c.createStatement()) {
+        try(var c=fixtures.open(); var s=c.createStatement()) {
             c.setAutoCommit(false);
             s.execute("INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES ('"+businessTenant+"','business-"+businessTenant+"','Test','Test')");
             s.execute("INSERT INTO app_role(tenant_id,role_id,code,name) VALUES ('"+businessTenant+"','"+businessRole+"','TENANT_ADMIN','Admin')");
@@ -1819,7 +2979,7 @@ class OidcPlatformAuthorizationTest {
     }
 
     private int sqlCount(String sql, Object... args) throws Exception {
-        try(var c=dataSource.getConnection(); var s=c.prepareStatement(sql)) {
+        try(var c=fixtures.open(); var s=c.prepareStatement(sql)) {
             for(int i=0;i<args.length;i++) s.setObject(i+1,args[i]);
             try(var r=s.executeQuery()) { assertTrue(r.next()); return r.getInt(1); }
         }
@@ -1837,7 +2997,7 @@ class OidcPlatformAuthorizationTest {
                     ? "IF NEW.permission_code='USER_MANAGE' THEN RETURN NULL; END IF;"
                     : "RAISE EXCEPTION 'onboarding test failure';";
             try {
-                try(var c=dataSource.getConnection(); var s=c.createStatement()) {
+                try(var c=fixtures.open(); var s=c.createStatement()) {
                     s.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS (SELECT 1 FROM tenant WHERE tenant_id=NEW.tenant_id AND slug='"+slug+"') THEN "+action+" END IF; RETURN NEW; END $$");
                     s.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+function+"()");
                 }
@@ -1845,7 +3005,7 @@ class OidcPlatformAuthorizationTest {
                 assertEquals(0,sqlCount("SELECT count(*) FROM tenant WHERE slug=?",slug));
                 assertEquals(0,sqlCount("SELECT count(*) FROM audit_event WHERE actor_user_id=? AND tenant_id IN (SELECT tenant_id FROM tenant WHERE slug=?)",actor,slug));
             } finally {
-                try(var c=dataSource.getConnection(); var s=c.createStatement()) {
+                try(var c=fixtures.open(); var s=c.createStatement()) {
                     s.execute("DROP TRIGGER IF EXISTS "+trigger+" ON "+table);
                     s.execute("DROP FUNCTION IF EXISTS "+function+"()");
                 }

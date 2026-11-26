@@ -20,6 +20,7 @@ public class SignedJwtIssuerResource implements QuarkusTestResourceLifecycleMana
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Base64.Encoder BASE64 = Base64.getUrlEncoder().withoutPadding();
     static KeyPair keyPair;
+    private static KeyPair otherSigningKey;
     static String issuer;
     private HttpServer server;
 
@@ -29,6 +30,7 @@ public class SignedJwtIssuerResource implements QuarkusTestResourceLifecycleMana
             KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
             generator.initialize(2048);
             keyPair = generator.generateKeyPair();
+            otherSigningKey = generator.generateKeyPair();
             server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
             issuer = "http://127.0.0.1:" + server.getAddress().getPort();
             RSAPublicKey publicKey = (RSAPublicKey) keyPair.getPublic();
@@ -56,18 +58,35 @@ public class SignedJwtIssuerResource implements QuarkusTestResourceLifecycleMana
     }
 
     static String token(String tokenIssuer, boolean includeSubject, long expiration, long issuedAt) {
+        return token(tokenIssuer, includeSubject, expiration, issuedAt, "commercecore-api", "test-key", keyPair);
+    }
+
+    static String tokenWithInvalidSignature(long issuedAt) {
+        return token(issuer, true, issuedAt + 300, issuedAt, "commercecore-api", "test-key", otherSigningKey);
+    }
+
+    static String tokenWithUnknownSigningKey(long issuedAt) {
+        return token(issuer, true, issuedAt + 300, issuedAt, "commercecore-api", "unpublished-key", otherSigningKey);
+    }
+
+    static String tokenWithDifferentAudience(long issuedAt) {
+        return token(issuer, true, issuedAt + 300, issuedAt, "different-test-client", "test-key", keyPair);
+    }
+
+    private static String token(String tokenIssuer, boolean includeSubject, long expiration, long issuedAt,
+                                String audience, String keyId, KeyPair signerKey) {
         try {
             var claims = new LinkedHashMap<String, Object>();
             claims.put("iss", tokenIssuer);
-            claims.put("aud", List.of("commercecore-api"));
+            claims.put("aud", List.of(audience));
             claims.put("iat", issuedAt);
             claims.put("exp", expiration);
             if (includeSubject) claims.put("sub", "test-subject");
             claims.put("resource_access", Map.of("commercecore-api", Map.of("roles", List.of("PLATFORM_SUPER_ADMIN"))));
-            String content = BASE64.encodeToString(JSON.writeValueAsBytes(Map.of("alg", "RS256", "kid", "test-key", "typ", "JWT")))
+            String content = BASE64.encodeToString(JSON.writeValueAsBytes(Map.of("alg", "RS256", "kid", keyId, "typ", "JWT")))
                     + "." + BASE64.encodeToString(JSON.writeValueAsBytes(claims));
             Signature signer = Signature.getInstance("SHA256withRSA");
-            signer.initSign(keyPair.getPrivate());
+            signer.initSign(signerKey.getPrivate());
             signer.update(content.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             return content + "." + BASE64.encodeToString(signer.sign());
         } catch (Exception e) {
@@ -85,5 +104,6 @@ public class SignedJwtIssuerResource implements QuarkusTestResourceLifecycleMana
     public void stop() {
         if (server != null) server.stop(0);
         keyPair = null;
+        otherSigningKey = null;
     }
 }
