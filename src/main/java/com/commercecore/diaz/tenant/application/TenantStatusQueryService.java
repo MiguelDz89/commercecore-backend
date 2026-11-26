@@ -17,7 +17,7 @@ public class TenantStatusQueryService implements TenantStatusQuery, TenantCommer
     @Override
     public Optional<Settings> commercialSettings(UUID tenantId) {
         return tenants.findByTenantId(Objects.requireNonNull(tenantId, "tenantId"))
-                .map(tenant -> new Settings(tenant.currencyCode(), tenant.timeZone(), tenant.fractionalQuantitiesEnabled()));
+                .map(tenant -> new Settings(tenant.currencyCode(), tenant.timeZone()));
     }
 
     @Override

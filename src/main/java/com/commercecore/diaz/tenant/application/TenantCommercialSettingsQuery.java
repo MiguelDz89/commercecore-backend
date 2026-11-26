@@ -5,7 +5,7 @@ import java.util.UUID;
 
 /** Tenant-owned settings used by commercial operations. */
 public interface TenantCommercialSettingsQuery {
-    record Settings(String currency, String timeZone, boolean fractionalQuantitiesEnabled) { }
+    record Settings(String currency, String timeZone) { }
 
     Optional<Settings> commercialSettings(UUID tenantId);
 }
