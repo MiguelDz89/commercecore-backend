@@ -1,0 +1,77 @@
+# Acta CODEX-REF-EP03-001 — Categorías y productos
+
+**Aprobación funcional:** Miguel Ángel Díaz Arica, 19/11/2026. **Estado EP-03: REFINAMIENTO FUNCIONAL APROBADO** para HU-007–HU-010. Este estado no acredita diseño técnico, implementación, pruebas ni aceptación independiente. Los números siguientes son referencias de sesión, no nuevos IDs oficiales.
+
+## HU-007 — Categorías, definiciones 01–05
+
+01. Jerarquía hasta tres niveles, sin dependencias circulares. 02. Código interno, nombre y estado son obligatorios; descripción, categoría padre y orden de presentación son opcionales. Código único por empresa y nombre único entre categorías del mismo nivel y padre. 03. Cada producto tiene una categoría principal y puede asociarse a categorías secundarias. 04. Categorías activas, inactivas o eliminadas lógicamente; una inactiva no admite nuevas asociaciones. No eliminar con productos o subcategorías vigentes ni eliminar productos en cascada. 05. La información publicada es independiente de la editable. Mostrar públicamente solo categorías asociadas a productos públicamente visibles; cambios de clasificación se reflejan mediante publicación o republicación autorizada.
+
+## HU-008 — Productos simples, definiciones 06–10
+
+06. Obligatorios: SKU, nombre comercial, categoría principal y unidad de medida base. Opcionales: categorías secundarias, descripción, marca, precio de compra, precio de lista, imágenes y atributos adicionales. 07. SKU alfanumérico con guiones opcionales, sin espacios ni caracteres especiales no autorizados, normalizado a mayúsculas, único por tenant y editable solo en DRAFT. Los guiones forman parte del identificador: CASCO001 y CASCO-001 son distintos; CASCO-001 y casco-001 equivalen. No reutilizar SKU archivados; se permiten nombres comerciales iguales. 08. Código de barras independiente del SKU, pendiente de otro incremento sin declararlo fuera del MVP. 09. Registro inicial DRAFT, sin publicación ni existencias; se admite no tener precio y el catálogo puede indicar «Consultar precio». 10. Edición general, precios de venta, costos, estados y publicación requieren permisos separados. Encargados de ventas consultan precios de venta sin acceso a costos o márgenes. Supervisor y Encargado de ventas pueden ser roles personalizados sin privilegios implícitos. Cambios que afectan información pública generan PENDIENTE_PUBLICACION; cambios exclusivamente internos como costos no la generan por sí mismos. Se conservan restricciones de unidad, inmutabilidad de archivados y control de tipos; conversión de tipos corresponde a EP-04.
+
+## HU-009 — Consulta, actualización y estados, bloque 11–20
+
+El bloque 11–20 está aprobado funcionalmente. Se dispone del siguiente contenido confirmado, sin atribuir arbitrariamente cada regla a un numeral: `PRODUCT_READ` permite listar, buscar, filtrar y consultar detalle administrativo; las autorizaciones de edición general, precios, costos, estado y publicación son independientes; rige la matriz DF-030; ARCHIVED es terminal y constituye eliminación lógica; el PATCH ordinario no elude transiciones ni publicación; auditoría, aislamiento por empresa y atomicidad de lotes se conservan; el backend omite datos restringidos para usuarios no autorizados.
+
+El backend devolverá indicadores independientes `salePrices`, `wholesalePrices`, `purchaseCosts`, `profitMargins` y `audit` para que Angular controle la visibilidad de secciones. No sustituyen la autorización ni permiten enviar información restringida. Los costos requieren permisos RBAC explícitos; pertenencia y TENANT_ADMIN no los conceden implícitamente.
+
+Las definiciones individuales fueron recuperadas mediante CODEX-REF-EP03-002:
+
+11. Búsqueda administrativa por SKU, nombre comercial, marca y descripción; código de barras en su incremento. 12. Filtros combinables por categoría/subcategoría, estado operativo, publicación, tipo, marca, rango de precio de venta y fechas de creación/modificación.
+
+13. Listado con SKU, nombre, categoría principal, tipo, precio de lista, estados operativo y de publicación y última modificación bajo `PRODUCT_READ`. Costo requiere `PRODUCT_COST_READ`; margen requiere autorización de consulta de costos. Backend omite campos no autorizados y devuelve independientemente los cinco indicadores de sección enumerados arriba; Angular los usa para ocultar secciones, sin sustituir autorización.
+
+14. Búsqueda, filtros, paginación y ordenamiento se ejecutan en backend. Tamaños aprobados: 20 por defecto, 50 y 100 máximo. Ordenar por SKU, nombre, categoría, precio de venta y fecha de modificación. 15. Detalle administrativo en secciones General, Características, Precios, Costos, Multimedia, Variantes o composición, Compatibilidad vehicular, Publicación y Auditoría, sujetas a permisos y visibilidad.
+
+16. Estados funcionales de publicación, independientes del ciclo operativo: NO_PUBLICADO, PUBLICADO, PENDIENTE_PUBLICACION y DESPUBLICADO. La edición pública no reemplaza automáticamente la versión publicada. Contrastar su representación con flags e historial de F y OBS-003; no se crea enum ni migración. La representación simultánea de cambios pendientes y despublicación queda pendiente de diseño. 17. Usuario autorizado compara versión publicada y editable antes de republicar; si precio publicado es S/ 150 y editable S/ 180, el público conserva S/ 150 hasta republicación autorizada.
+
+18. Operaciones masivas: activar, inactivar, archivar, pasar a pendiente de recepción, publicar, retirar y republicar, preservando atomicidad, permisos, límites, motivos y auditoría de E y F. 19. Archivados se omiten del listado operativo por defecto; consulta mediante filtro específico autorizado. No editar, reactivar ni publicar. 20. Control optimista rechaza versiones obsoletas; el usuario consulta la versión vigente antes de continuar.
+
+## HU-010 — Atributos, definiciones 21–31
+
+21. Cada empresa administra sus propios atributos. 22. Cada definición incluye código, nombre, tipo, visibilidad pública y disponibilidad como filtro. 23. Tipos: texto, entero, decimal, booleano, selección única, selección múltiple y fecha; backend valida valores según tipo. 24. Se asocian a categorías y se heredan desde categorías superiores. 25. Los obligatorios pueden faltar en borrador, pero deben validarse antes de activar. 26. Las selecciones usan opciones administradas previamente; asignar valores no autoriza crear opciones. 27. Pueden usarse para variantes; combinaciones y comportamiento completo corresponden al refinamiento de EP-04. 28. Se impiden cambios de tipo incompatibles con datos existentes; cuando corresponda, nuevo atributo y migración de valores controlada. 29. Inactivación y eliminación lógica conservan valores y referencias históricas; un atributo inactivo no admite nuevas asignaciones. 30. Visibilidad pública y uso como filtro se configuran independientemente; atributos internos no se exponen y cambios que afectan publicación esperan publicación autorizada. 31. `ATTRIBUTE_READ`, `ATTRIBUTE_CREATE`, `ATTRIBUTE_UPDATE`, `ATTRIBUTE_DELETE` son permisos separados. `PRODUCT_UPDATE` permite modificar valores autorizados en el producto, no administrar definiciones ni opciones.
+
+Complemento EP03-002: 22. Código interno único por tenant, nombre, tipo, estado, indicador de publicación e indicador de filtro son obligatorios; descripción y orden son opcionales. 23. Los atributos numéricos pueden asociarse a unidades de medida. 24–25. Un atributo puede asociarse a varias categorías; la obligatoriedad se define por asociación atributo-categoría. Las categorías secundarias aportan atributos opcionales sin nuevas obligaciones automáticas. 28. Con valores existentes se permiten cambios de nombre, descripción y orden, no el cambio directo de tipo ni eliminar opciones utilizadas ni alterar automáticamente valores históricos; un cambio incompatible requiere nuevo atributo y reasignación controlada. 29. Activo, inactivo y eliminado lógicamente; no eliminar con asociaciones o valores vigentes. 30. Nuevos atributos internos por defecto; solo un atributo público puede ser filtro público. Los valores públicos pasan a tablas de publicación mediante operación autorizada; editarlos genera PENDIENTE_PUBLICACION.
+
+La matriz de plantillas y permisos de categorías y atributos ya aprobada se conserva en el [acta EP02-002](CommerceCore_Acta_Refinamiento_EP02_002.md). Los nombres funcionales `CATEGORY_READ/CREATE/UPDATE/DELETE` y `ATTRIBUTE_READ/CREATE/UPDATE/DELETE` requieren contraste con la nomenclatura efectivamente implementada. Publicación conserva `PRODUCT_PUBLISH`, `PRODUCT_UNPUBLISH` y `PRODUCT_REPUBLISH` independientes.
+
+## Criterios de aceptación para pruebas futuras
+
+Estos escenarios son especificaciones, no ejecuciones ni resultados técnicos.
+
+| Historia | Condición y resultado esperado |
+|---|---|
+| HU-007 | Dada una jerarquía de tres niveles, al solicitar un cuarto se rechaza sin escritura ni auditoría exitosa; hasta tres niveles válidos se admiten. |
+| HU-007 | Un código repetido en el tenant o nombre repetido bajo el mismo padre/nivel se rechaza; valores equivalentes en otra empresa no interfieren. Las reglas de raíz se aplican con la misma unicidad por nivel y padre. |
+| HU-007 | Una categoría con productos o subcategorías dependientes no se elimina lógicamente; sin dependencias se aplica la operación autorizada y se preserva historial. |
+| HU-007 | Al editar una categoría publicada, su representación pública permanece igual hasta publicación autorizada; una asociación ajena se rechaza. |
+| HU-008 | Un SKU válido se normaliza a mayúsculas; un duplicado del mismo tenant se rechaza y el mismo SKU en otro tenant no interfiere. Se rechazan caracteres fuera del patrón aprobado. |
+| HU-008 | Un producto nuevo con campos obligatorios y sin precio se registra en DRAFT; la ausencia de cualquiera de esos campos se rechaza. El catálogo puede mostrar «Consultar precio». |
+| HU-008 | Cambiar SKU en DRAFT se permite con autorización y unicidad; fuera de DRAFT se rechaza sin cambios. Editar no altera automáticamente la versión pública. |
+| HU-009 | `PRODUCT_READ` permite listado, búsqueda, filtros y detalle; un usuario sin autorización o de otro tenant no recibe datos del recurso. |
+| HU-009 | Transiciones permitidas y prohibidas siguen DF-030, ARCHIVED es terminal y PATCH ordinario no elude estado/publicación; un lote con conflicto no deja escrituras ni auditorías exitosas parciales. |
+| HU-009 | Sin permiso de costo, respuesta y secciones omiten costos y márgenes restringidos; los cinco indicadores se calculan independientemente y no sustituyen controles de backend. |
+| HU-010 | Atributos del padre se heredan en la hija dentro del mismo tenant; referencias de otra empresa se rechazan. |
+| HU-010 | Un valor incompatible con su tipo u opción no administrada se rechaza. Un obligatorio incompleto puede guardarse en DRAFT, pero impide activar; completarlo permite validar activación. |
+| HU-010 | Un atributo inactivo no admite nuevas asignaciones; una eliminación lógica autorizada conserva valores e historial. Un cambio incompatible de tipo se rechaza. |
+| HU-010 | `PRODUCT_UPDATE` permite editar valores autorizados pero no definiciones u opciones sin permiso; atributos internos no aparecen públicamente y los cambios públicos esperan publicación. |
+| HU-007 | Se rechaza cualquier ciclo o cuarto nivel, una nueva asociación a categoría inactiva y la eliminación con dependencias vigentes; no hay borrado en cascada. Solo categorías de productos públicamente visibles se muestran. |
+| HU-008 | `CASCO-001` y `casco-001` colisionan en el mismo tenant; `CASCO001` es distinto. SKU archivado no se reutiliza. Se rechazan espacios y cambios fuera de DRAFT; nombres iguales son admisibles. |
+| HU-008/009 | Cambio de costo exclusivamente interno no genera por sí solo publicación pendiente. Un cambio público no altera la versión publicada hasta operación autorizada. Roles de ventas no reciben costos ni márgenes implícitamente. |
+| HU-009 | Búsqueda, filtros combinados, páginas de 20/50/100 y ordenamientos aprobados se aplican en backend. Archivados se ocultan por defecto y solo aparecen con filtro autorizado. |
+| HU-009 | Comparación autorizada muestra diferencias publicada/editable sin modificar la pública. Un intento sin permiso no revela información restringida. |
+| HU-009 | Dos escrituras con la misma versión: la confirmada incrementa versión y la obsoleta se rechaza sin escritura ni auditoría exitosa; el usuario consulta la versión vigente. |
+| HU-010 | Una categoría principal hereda obligatoriedad por asociación; atributos de categorías secundarias son opcionales. Otro tenant no puede asociar ni consultar definiciones ajenas. |
+| HU-010 | Atributo nuevo es interno; filtro público requiere visibilidad pública. Valores públicos editados quedan pendientes hasta publicación autorizada. |
+| HU-010 | Con valores existentes se permiten nombre, descripción y orden; tipo directo y eliminación de opción usada se rechazan. No se elimina un atributo con asociaciones o valores vigentes. |
+
+Las acciones autorizadas relevantes deben conservar actor, tenant, cambios e historial de auditoría conforme a las reglas existentes; rechazos no generan auditoría exitosa de modificación.
+
+## Brechas y dependencias para diseño posterior
+
+- El contrato actual de categoría exige código y nombre en `CreateCategoryRequest`; profundidad, unicidad por padre, dependencias y categorías secundarias requieren contraste completo antes de atribuir cumplimiento.
+- El plan D registra atributos de variantes como códigos y valores textuales libres, por lo que tipos, herencia y validaciones aprobadas requieren análisis de compatibilidad. El plan F acredita indicadores de publicación y operaciones administrativas, no tablas publicadas independientes ni condición PENDIENTE_PUBLICACION. G debe diseñar OBS-003; no se reabre F automáticamente.
+- La mutabilidad del SKU solo en DRAFT, campos obligatorios, indicadores de secciones y autorización de cada sección requieren contraste con código, contratos y pruebas actuales. El código de barras queda para otro incremento.
+- El cierre técnico histórico de D/E/F conserva el alcance de sus evidencias y sigue sujeto a aceptación independiente y regresión integral. No se declara implementada una regla nueva por la existencia de esos cierres.
+- EP-04 es la siguiente épica para refinamiento: HU-011 productos compuestos, HU-012 composiciones y versiones BOM, HU-013 modalidades de preparación y HU-021 variantes. No se inicia su implementación ni se anticipan decisiones.

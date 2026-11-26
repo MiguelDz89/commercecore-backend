@@ -5,7 +5,12 @@
 **Estado:** requisitos funcionales aprobados; implementación, verificación y aceptación independientes pendientes.  
 **Responsables:** Miguel Díaz, Líder Técnico/Arquitecto; ChatGPT, PO/QA independiente; Codex, equipo de desarrollo.
 
+> **Actualización funcional OBS-001–005:** consultar el [acta del 18/11](CommerceCore_Acta_Refinamiento_2026-11-18.md) y el [consolidado vigente](CommerceCore_Definiciones_Funcionales_MVP_v0.3.md). Se conservan los tres permisos de publicación, la asignación explícita de costos y se aprueban tablas públicas separadas para G. F conserva su cierre técnico histórico sin aceptación independiente; G aún no está implementada.
+
+
 ## 1. Mandato de ejecución
+
+> **Precedencia OBS-EP09-019:** el mandato de esta sección es histórico y no autoriza por sí solo ejecución de P1–P5 ni de ningún incremento. Prevalecen decisiones funcionales ratificadas, decisiones arquitectónicas aprobadas, ADR y diseños físicos aprobados y, finalmente, autorización expresa para cada hito. Véase [EP09-003 consolidado](CommerceCore_Diseno_Tecnico_EP09_003.md).
 
 Actúa como Senior Backend Engineer en el repositorio existente `commercecore-backend` (Java 21, Quarkus, PostgreSQL, Flyway, OIDC/Keycloak, Maven). Implementa, prueba y documenta todo el alcance autorizado de esta especificación mediante incrementos verificables. No es una solicitud de diagnóstico, de plan sin ejecución ni de implementación desde cero.
 
@@ -125,10 +130,10 @@ Este servicio podrá cobrarse por separado; NO se implementa su facturación. Do
 - Una vez inicializada, la moneda queda fija en mantenimiento ordinario. Cualquier cambio posterior requiere control formal de cambios, análisis de impacto y autorización del superadministrador. No relabelar ni convertir importes históricos de forma automática. No implementar ventas multimoneda.
 - Los productos nuevos utilizan la moneda comercial empresarial; evitar la discrepancia con PEN por defecto del producto cuando el tenant tiene otra moneda.
 - Los costos de adquisición pueden originarse en moneda extranjera. Registrar manualmente tipos de cambio diarios por empresa, fecha y par de monedas (origen/destino), con permiso y auditoría. La tasa expresa cuántas unidades de moneda local corresponden a una unidad de moneda origen.
-- Para convertir, seleccionar por fecha el último tipo de cambio registrado no posterior a la fecha de operación (máxima fecha <= fecha operación), no necesariamente del día anterior. No utilizar tasas futuras ni exigir que exista la del día cuando hay una anterior.
+- **Antecedente sustituido por PT-05 (22/11/2026):** anteriormente se admitía seleccionar la última tasa no posterior a la operación. La regla vigente exige tasa de la fecha de operación, tenant, par y tipo seleccionado; una tasa anterior solo puede ofrecerse para copia autorizada y auditada a esa fecha. Véase [EP09-001](CommerceCore_Acta_Refinamiento_EP09_001.md).
 - Si no existe ninguna tasa aplicable, rechazar el registro de costo extranjero. No inventar una tasa, buscar una fuente automática ni usar una tasa de otra empresa. Costo en moneda local no requiere conversión extranjera.
-- Conservar importe original, moneda original, fecha de operación, fecha de la tasa seleccionada, valor de la tasa aplicado, importe convertido a moneda local, actor y auditoría. Modificar una tasa posterior o corregirla no recalcula costos históricos.
-- Ejemplo ilustrativo: operación 17/11/2026, USD 100, último TC USD/PEN registrado 16/11/2026 = 3.730; costo convertido S/ 373.00. La fecha real del TC utilizado debe quedar registrada.
+- Conservar importe original, moneda original, fecha de operación, identificador y tipo de la tasa seleccionada, fecha y valor exacto aplicado, importe convertido a moneda local, actor y auditoría. El vínculo de registros anteriores sin identificador no debe inventarse. Corregir una tasa no recalcula costos históricos.
+- Ejemplo actualizado por PT-05: para operación 17/11/2026 de USD 100 con última tasa del 16/11 de 3.730, primero se requiere registrar para el 17/11 la tasa del tipo elegido, manualmente o mediante copia autorizada de la anterior. Solo después puede resultar S/ 373.00. Se conserva la procedencia de la copia; no se aplica directamente la tasa del 16/11.
 - Aislar mantenimiento y lectura de costos/tasas según autorización. Usar precisión decimal y política monetaria coherente con contratos existentes; documentar cualquier criterio de redondeo técnico y escalar cambios comerciales no aprobados.
 - Analizar registros monetarios históricos discrepantes antes de migrar; no cambiar su significado.
 
@@ -203,6 +208,10 @@ Todas las operaciones se auditan y requieren su autorización correspondiente, a
 
 ## 8. Publicación y catálogo público (DF-008–DF-014, DF-020–DF-023)
 
+**OBS-003 — arquitectura aprobada para G, pendiente de implementación.** Tablas independientes de publicación almacenarán la información comercial autorizada para exposición pública, separadas de la información editable del backoffice. Editar no actualiza la representación pública; publicar o republicar requiere autorización explícita y la actualiza. Retirar impide la exposición sin borrar el producto administrativo. La API pública consultará dicha representación y aplicará visibilidad empresarial, estados, variantes y auditoría. Costos, márgenes y datos privados no se copiarán. Excel no publica automáticamente. F conserva su evidencia histórica y no acredita esta arquitectura.
+
+El diseño de G deberá resolver modelo y migración, historial/versionado, consistencia transaccional con F, productos, variantes, atributos e imágenes, precios publicados, aislamiento por tenant, caché y concurrencia. H condiciona la visibilidad al estado empresarial; I debe proveer permisos explícitos. No se aprueba implementación por este registro.
+
 ### 8.1 Indicadores y acciones
 
 - Estado y publicación son conceptos independientes. Persistir indicador individual de publicación e información suficiente para distinguir primera publicación de republicación (el modelo exacto es decisión técnica).
@@ -233,6 +242,53 @@ Todas las condiciones son simultáneas. Si alguna no se cumple, el registro no e
 - Fijo en el MVP, no cambia cuando cambia la razón social, suspensión o reactivación. No reasignarlo a otras empresas.
 - Resolver catálogo por slug, aplicando los mismos controles de seguridad/visibilidad en todas las rutas públicas. Evitar colisiones concurrentes.
 - Prever asignación controlada para empresas existentes sin publicar automáticamente registros ni sobrescribir identificadores históricos. Si se requiere una decisión sobre un slug histórico específico, documentar y pedir autorización.
+
+### 8.4 Decisiones aprobadas en F.0 (DF-037–DF-046)
+
+| Decisión | Regla aprobada |
+|---|---|
+| DF-037 | Un agrupador `ACTIVE` puede publicarse aunque ninguna variante esté visible. G aplica las condiciones de visibilidad efectiva de §8.2. |
+| DF-038 | Una variante `ACTIVE` puede publicarse con independencia del estado o indicador de publicación del agrupador. Se conservan las restricciones de archivado de DF-029. |
+| DF-039 | Las operaciones repetidas o incompatibles con el historial responden HTTP 409. La versión permanece intacta y no se genera auditoría exitosa. Se conserva la separación entre primera publicación, ocultamiento y republicación de §8.1. |
+| DF-040 | Cada lote contiene una sola acción: `PUBLISH`, `UNPUBLISH` o `REPUBLISH`. La ejecución es atómica y usa un motivo común cuando corresponda. |
+| DF-041 | La empresa configura cuatro límites independientes: cambios masivos de estado, primera publicación, ocultamiento y republicación. Cada límite tiene un valor por defecto de 100 y un mínimo de 1. Los valores iniciales se definen en el alta según la empresa y un administrador autorizado puede modificarlos. Sigue sin aprobarse un techo global de negocio. Se conserva el lote completo sin división automática. El exceso devuelve HTTP 422 con `BATCH_LIMIT_EXCEEDED`, el límite y la cantidad solicitada. La configuración se revela únicamente a usuarios autorizados. |
+| DF-042 | El modo presentación combina campos ocultables configurados por empresa, activación individual por sesión y filtrado en backend, con RBAC vigente. Su implementación corresponde a una historia independiente fuera de F. |
+| DF-043 | Los motivos de E y F se recortan en ambos extremos y admiten hasta 500 caracteres. Un motivo vacío tras el recorte es inválido si es obligatorio. El incumplimiento devuelve HTTP 400. La obligatoriedad se rige por §7.4. |
+| DF-044 | `PATCH /api/v1/tenants/{tenantId}/products/{productId}/publication` y `POST /api/v1/tenants/{tenantId}/products/publication-changes` reciben acciones explícitas `PUBLISH`, `UNPUBLISH` o `REPUBLISH` y control optimista de versiones. El éxito devuelve HTTP 200 con `correlationId`. Se usa HTTP 409 estructurado para conflictos y HTTP 422 ante exceso del límite. |
+| DF-045 | `GET` y `PATCH /api/v1/tenants/{tenantId}/catalog-settings` requieren `CATALOG_SETTINGS_READ` y `CATALOG_SETTINGS_UPDATE` respectivamente. Los valores se inicializan en el alta. La modificación posterior por un administrador autorizado usa control de versiones y auditoría antes/después. El fraccionamiento mantiene el procedimiento excepcional de §4.2–4.3. |
+| DF-046 | Los cambios de configuración y los lotes usan el mismo bloqueo transaccional por empresa. El orden depende de quién adquiere el bloqueo primero. Bajo el bloqueo se lee y valida la configuración vigente. Se mantiene la autorización antes y después del bloqueo conforme a QA-E-001. |
+
+DF-044 fija los códigos `PRODUCT_NOT_ACTIVE`, `ALREADY_PUBLISHED`, `NEVER_PUBLISHED`, `REPUBLISH_REQUIRED`, `ALREADY_UNPUBLISHED`, `VERSION_CONFLICT` y `CONCURRENT_MODIFICATION`. Su asignación por acción y la precedencia cuando concurren varias causas se detallarán en F.1.4 con aprobación del arquitecto. La respuesta debe preservar el 404 para solicitudes denegadas o referencias ajenas o inexistentes y la confidencialidad del límite.
+
+La arquitectura de configuración tipada por dominio, la tabla propuesta y el plan de corte del fraccionamiento se registran en [ADR-018](../adr/ADR-018-configuracion-tipificada-de-catalogo.md). Los hitos y dependencias se registran en el [plan F.0](plan-ejecucion.md#f0--consolidación-del-refinamiento).
+
+### 8.5 Administración de configuración (DF-047 y DF-048)
+
+- **DF-047.** `GET /api/v1/tenants/{tenantId}/catalog-settings` exige `CATALOG_SETTINGS_READ`. `PATCH` exige simultáneamente la condición de administrador activo de la empresa, `CATALOG_SETTINGS_UPDATE`, empresa activa y cuenta activa. Registrar ambos permisos en una nueva migración del catálogo de permisos, sin concesiones automáticas a TENANT_ADMIN. El aprovisionamiento definitivo corresponde a I. El PATCH exitoso devuelve un comprobante de la operación que permite correlacionar la auditoría. La configuración se consulta mediante GET con permiso de lectura.
+- **DF-048.** PATCH modifica únicamente `maxBatchStatusChanges`, `maxBatchPublish`, `maxBatchUnpublish` y `maxBatchRepublish`. Los límites son enteros positivos y los campos omitidos se conservan. `version` y `reason` son obligatorios. El motivo se recorta, debe contener texto y admite hasta 500 caracteres. Se rechazan solicitudes vacías, valores inválidos, campos desconocidos y cambios de fraccionamiento o modo presentación. La autorización se comprueba antes y después del bloqueo empresarial de Catalog. Bajo el bloqueo se lee la configuración vigente, se verifica la versión y se actualizan los parámetros solicitados de forma atómica con un único incremento de versión. Actor, empresa, motivo, valores anterior y posterior y correlación se registran en la misma transacción. La API devuelve 200 por éxito, 400 por entrada inválida, 401 por autenticación inválida, 404 por ausencia o denegación y 409 por versión obsoleta, falta de cambio efectivo o conflicto concurrente. Se conservan Problem Details y OpenAPI.
+
+### 8.6 Límites, motivos y errores de cambios de estado (DF-049 y DF-050)
+
+- **DF-049.** En E, la autenticación precede a la validación de estructura y motivo. El orden de respuesta es 401 por autenticación, 400 por estructura inválida, 404 por denegación o falta de pertenencia, 422 por exceso del límite y 409 por conflictos de versión o estado. Se conservan los conflictos agrupados de E y el 404 indistinguible para productos ajenos o inexistentes. Los lotes usan `max_batch_status_changes` vigente, leído bajo el bloqueo de Catalog tras revalidar autorización y pertenencia. El lote se procesa sin división automática. DF-043 se aplica a los cambios de estado individuales y masivos con la obligatoriedad de motivo ya aprobada.
+- **DF-050.** El mecanismo centralizado devuelve `title` y `message` para frontend y conserva Problem Details, incluidos `detail`, `status`, `correlationId` y los demás campos existentes. `message` es coherente con `detail` y excluye datos sensibles. El HTTP 422 de límite incorpora `code: BATCH_LIMIT_EXCEEDED`, `maxAllowed` y `requestedCount` únicamente tras verificar autorización y pertenencia. Se conserva el desafío Bearer en 401. Las respuestas que se produzcan fuera de los manejadores centrales y requieran cambios más amplios quedan sujetas a seguimiento transversal.
+
+### 8.7 Matriz de publicación (DF-051 y DF-052)
+
+DF-051 establece para `ACTIVE` las siguientes decisiones según los indicadores `published` y `ever_published`:
+
+| Acción | Nunca publicado | Publicado | Publicado anteriormente y oculto |
+|---|---|---|---|
+| PUBLISH | Permitido | ALREADY_PUBLISHED | REPUBLISH_REQUIRED |
+| UNPUBLISH | NEVER_PUBLISHED | Permitido | ALREADY_UNPUBLISHED |
+| REPUBLISH | NEVER_PUBLISHED | ALREADY_PUBLISHED | Permitido |
+
+Para todo estado distinto de `ACTIVE`, la acción produce `PRODUCT_NOT_ACTIVE`. `VERSION_CONFLICT` y `CONCURRENT_MODIFICATION` se reservan para las comprobaciones transaccionales de F.2. DF-052 exige una acción explícita común, identificadores y versiones válidos sin duplicados, motivo obligatorio para ocultar y republicar, y motivo opcional para la primera publicación. Los motivos se recortan y se limitan a 500 caracteres conforme a DF-043. Se conservan DF-037 y DF-038.
+
+### 8.8 Cierre técnico de F
+
+F.0–F.4.2 y F.5 están cerrados técnicamente para DF-037–DF-052. La evidencia consolidada y la trazabilidad por subhito constan en el [plan de ejecución](plan-ejecucion.md#f5--cierre-técnico-del-incremento-f) y la [matriz de trazabilidad](../security/trazabilidad-refinamiento.md). La cobertura comprende configuración de Catalog y su inicialización, V11–V13, permisos sin concesiones automáticas, PATCH de publicación individual, POST de cambios masivos, contratos de error/OpenAPI, reglas de publicación, aislamiento, auditoría, atomicidad y las pruebas concurrentes focalizadas de F.4.2. La última ejecución concurrente acreditó siete pruebas aprobadas con PostgreSQL y Keycloak temporales.
+
+El cierre es técnico y no constituye aceptación independiente ni certificación de producción. Siguen pendientes la regresión integral, QA-E-004, la comprobación del logging efectivo en producción y la coordinación transversal de suspensión/revocación hasta el commit en H e I. G debe resolver visibilidad pública efectiva; el modo presentación de DF-042 permanece en una historia independiente. No iniciar G por este cierre.
 
 ## 9. Ciclo de empresa y exportaciones excepcionales (DF-015, DF-024, DF-025)
 
@@ -274,7 +330,11 @@ No habilitar lectura a operadores por tener permisos de consulta. La excepción 
 
 ## 10. Perfiles, permisos y delegación (DF-026, DF-035, DF-036)
 
-### 10.1 Perfiles aprobados
+**OBS-002:** la plantilla funcional Administrador incluye `PRODUCT_COST_READ` y `PRODUCT_COST_UPDATE` mediante asignaciones explícitas RBAC. Ser administrador o tener `TENANT_ADMIN` no otorga implícitamente costos. Lectura y escritura son independientes; las asignaciones a otros roles respetan delegación y el backend verifica el acceso. El aprovisionamiento definitivo corresponde a I.
+
+### 10.1 Perfiles históricos y plantillas vigentes
+
+La tabla siguiente conserva nomenclatura histórica, no define las plantillas funcionales ni grants actuales. La matriz vigente de Administrador, Gestor, Editor y Consulta interna consta en EP02-002 y EP09-001; el mapeo a perfiles técnicos y su aprovisionamiento requieren diseño. No se conceden permisos implícitos.
 
 | Perfil | Responsabilidad funcional |
 |---|---|
@@ -307,10 +367,10 @@ Pruebas: provisionamiento real de una empresa existente y una nueva, concesión 
 |---|---|---|
 | A.4 | Cierre de precios existentes y contrato OpenAPI | Seis operaciones, esquema servido exhaustivo de solicitudes/respuestas/errores, seguridad, tipos/formatos/obligatoriedad/nulabilidad/$ref, pruebas HTTP y regresión. |
 | B | Cantidades fraccionadas, medidas y configuración inicial/control de cambios | Tenant y SKU ambos habilitados, validaciones BigDecimal, umbrales decimales, compatibilidad enteros, bloqueo de cambios ordinarios, procedimiento CC-PROC-001, autorización/acta e incompatibilidades. |
-| C | Moneda y tipos de cambio | Moneda fija por tenant, default PEN, precio local, TC vigente o último anterior, rechazo sin tasa, instantánea de costo histórico, auditoría, seguridad. |
+| C | Moneda y tipos de cambio | Evidencia histórica: moneda fija, PEN, TC vigente o último anterior e instantánea. PT-05 sustituye funcionalmente el uso directo de tasa anterior; su adecuación técnica está pendiente según EP09-001. |
 | D | Productos y variantes | Migración conservadora, agrupador no vendible, SKU y atributos independientes, aislamiento y cotización por SKU. |
 | E | Estados, archivado y operaciones masivas de estado | Matriz completa DF-030, terminal ARCHIVED, padre/variantes, motivos, rollback atómico y auditoría individual/lote. |
-| F | Publicación y republicación individual/masiva | Permisos distintos, historia persistente, apagado al salir de ACTIVE, no republicación automática propia, conservación indicadores de variantes, atomicidad. |
+| F | Configuración de Catalog y publicación individual/masiva | DF-037–DF-052. Cerrado técnicamente según §8.8. Permisos distintos, historial persistente, lotes atómicos con límites por empresa y motivos. Visibilidad efectiva en G y modo presentación en historia independiente. Aceptación independiente y controles pendientes según el plan. |
 | G | Catálogo público | Slug único/inmutable, matriz de visibilidad, padre sin variantes visibles, precio NULL vs cero, lista/búsqueda/directo, lista blanca de datos. |
 | H | Suspensión/reactivación, lectura y exportación excepcional | Sesiones previas, admin solo lectura, operador bloqueado, catálogo restaurado automáticamente, autorización de 1–3h por exportación, consumo/caducidad/revocación, datos permitidos exclusivamente. |
 | I | Perfiles y concesión de plataforma | Aprovisionamiento real, permisos exactos por perfil, prueba positiva/negativa, no escalada ni ampliación de TENANT_ADMIN, revocación y auditoría. |
@@ -364,7 +424,7 @@ Al finalizar, generar una exportación integral del estado actual del repositori
 
 El objetivo se considera técnicamente completo únicamente si:
 
-1. Todas las reglas DF-006 a DF-036 y DF-025A aplicables al backend actual están implementadas o se ha respetado explícitamente su alcance diferido aprobado (inventarios y demás no objetivos).
+1. Todas las reglas DF-006 a DF-050 y DF-025A aplicables al backend actual están implementadas o se ha respetado explícitamente su alcance diferido aprobado (inventarios, modo presentación y demás no objetivos).
 2. Cada incremento A.4–I tiene evidencia de verificación y trazabilidad; los contratos vigentes se corresponden con la API real.
 3. Regresión final ejecutada después del último cambio, sin fallos ni omisiones no justificadas.
 4. Las restricciones de seguridad, auditoría, aislamiento, migraciones, privacidad y no borrado físico están verificadas.
@@ -373,3 +433,53 @@ El objetivo se considera técnicamente completo únicamente si:
 Si hay un bloqueo real, informar alcance exacto, evidencia, intento realizado, impacto y decisión necesaria. Continuar tareas independientes mientras sea seguro. No usar un informe parcial como sustituto de desarrollo y verificación.
 
 Formato de entrega: estado COMPLETADO / INCOMPLETO / BLOQUEADO, incrementos y DF, archivos y migraciones cambiados, pruebas reales, incidencias/riesgos, enlaces o rutas de documentación y compendio, confirmación de restricciones, siguiente paso. La aceptación técnica y funcional independiente corresponde a Miguel Díaz y al PO/QA, no a Codex.
+
+
+> **Actualización CODEX-REF-EP02-002:** La [matriz canónica y acta de las 25 definiciones](CommerceCore_Acta_Refinamiento_EP02_002.md) prevalecen sobre redacciones funcionales anteriores incompatibles. Definiciones 01–24 aprobadas; 25 mantiene principios aprobados y detalle pendiente dentro de HU-030. MFA TOTP es obligatorio para administradores empresariales y opcional para otros usuarios; WebAuthn sigue obligatorio para ambos superadministradores. OBS-001 conserva tres permisos de publicación; OBS-002 exige asignación explícita de costos; DIF-001–005 está resuelto. EP-02 sigue abierta. F conserva cierre técnico histórico, sin aceptación independiente.
+
+
+### CODEX-REF-EP03-001 — estado funcional
+
+EP-03 (HU-007–HU-010) queda en **REFINAMIENTO FUNCIONAL APROBADO**. El [acta con reglas, criterios y brechas](CommerceCore_Acta_Refinamiento_EP03_001.md) incorpora EP03-002 y resuelve la recuperación individual de 11–20 y campos de categoría. OBS-003 y representación pública independiente corresponden a G; PENDIENTE_PUBLICACION es un estado funcional de publicación, no del ciclo operativo. Su coexistencia con despublicación requiere diseño. EP-04 (HU-011, HU-012, HU-013 y HU-021) sigue para refinamiento. No se modifica el alcance histórico verificado de D/E/F ni se declara aceptación independiente.
+
+
+### CODEX-REF-EP04-001 — estado funcional
+
+EP-04 y HU-011, HU-012, HU-013, HU-021: **REFINAMIENTO FUNCIONAL APROBADO, 43/43**. El [acta canónica](CommerceCore_Acta_Refinamiento_EP04_001.md) registra contraste, criterios futuros, diferencias y dependencia OBS-003. Cierre técnico y aceptación independiente pendientes. DIF-006/007 registran futuras capacidades de composición. EP-09 es la siguiente épica para refinamiento. Los cierres D/E/F conservan su alcance histórico.
+
+EP04-002 registra en el [acta](CommerceCore_Acta_Refinamiento_EP04_001.md#registro-de-observaciones-obs-006obs-010--ep04-002) la resolución documental de OBS-006–010. Permanecen pendientes el índice parcial de variantes, migración conservadora y protección histórica de BOM, regularización autorizada de STANDARD, consistencia con publicaciones vigentes y transición explícita de permisos BOM. No se modifican V1/V8; EP-09/HU-020 sigue para refinamiento.
+
+
+### CODEX-REF-EP09-001 — HU-020
+
+EP-09/HU-020: **REFINAMIENTO FUNCIONAL APROBADO, 31/31; PT-01–PT-05 aprobadas**. El [acta canónica](CommerceCore_Acta_Refinamiento_EP09_001.md) conserva matriz RBAC, criterios futuros y contraste de V5–V8. PT-05 sustituye el uso directo automático de tasa anterior por tasa de la fecha de operación y copia histórica solo con autorización. Las evidencias históricas no acreditan las nuevas reglas. Implementación, contraste técnico definitivo, regresión integral y aceptación independiente pendientes; el siguiente incremento técnico requiere Definition of Ready y autorización.
+
+**D1–D6:** arquitectura B aprobada conceptualmente: tasas diarias tipadas y revisiones inmutables, V7 sin tipo conservada, contratos con tipo explícito, idempotencia por solicitud, zona IANA empresarial y evidencia histórica de conversiones. El [diseño físico](CommerceCore_Diseno_Tecnico_EP09_003.md) y [ADR-019](../adr/ADR-019-tipos-cambio-revisiones-inmutables.md) están propuestos para revisión. P1 no autorizado; G e I fuera de P1.
+
+**EP09-004:** OBS-EP09-011–019 aprobadas. OBS-013 modifica PT-03 para normalizar nuevas tasas tipadas a seis decimales HALF_UP sin alterar V7. Primera revisión y FK diferible, inmutabilidad, separación P1/P2/P3 y aviso al ingresar al módulo están documentados en el [diseño consolidado](CommerceCore_Diseno_Tecnico_EP09_003.md). ADR/diseño físico pendientes de revisión final; P1–P5 no autorizados.
+
+### CODEX-DOC-EP09-005 — consolidación arquitectónica R1
+
+R1-01–R1-07 fueron aprobadas conceptualmente por el Líder Técnico el 24/11/2026. El [ADR-019](../adr/ADR-019-tipos-cambio-revisiones-inmutables.md) registra las decisiones y el [diseño EP09-003](CommerceCore_Diseno_Tecnico_EP09_003.md) detalla el modelo propuesto, matriz y pruebas futuras. El [catálogo PostgreSQL](../security/postgresql-roles-privilegios-triggers.md) documenta roles, privilegios, funciones y triggers como propuestas, sin grants ni objetos creados. Se mantienen ADR-019 y diseño físico en revisión final, estrategia Flyway pendiente y P1 no autorizado. No se ejecutaron pruebas ni se modificó código, SQL, configuración o base de datos.
+
+### CODEX-DESIGN-DB-002 — dirección vigente
+
+Flyway A está aprobada para consolidar la nueva línea base de CommerceCore antes de su primera liberación. Sustituye la propuesta aditiva de los cortes anteriores para instalaciones nuevas. La alternativa B de datos tipados de ADR-019 y D2 se conservan. La [propuesta de reconstrucción](CommerceCore_Diseno_Reconstruccion_Flyway_DB_002.md) preserva garantías V1–V13 y legados V7 con consumidores y datos locales. La declaración del Líder Técnico sobre ausencia de versión liberada no acredita el contenido de las bases locales ni permite borrar datos.
+
+OBS-EP09-020–025 incorporan privilegios técnicos y [Audit centralizado](../security/audit-centralizado-p1.md) a P1. El [diseño de tasas](CommerceCore_Diseno_Tecnico_EP09_003.md#consolidación-db-002--obs-ep09-020025) incluye controles propuestos para secuencia monotónica e invariantes al COMMIT. P2 conserva REST, copia, idempotencia y aviso. P3 conserva conversión e historial. G, H e I siguen separados. ADR-019 y línea base requieren revisión física. La reconstrucción y P1 esperan autorización expresa.
+
+### CODEX-IMPL-P1-001 — aprobación física y candidata aislada
+
+El Líder Técnico aprueba el diseño físico P1 de ADR-019, los seis bloques Flyway y los controles y roles técnicos de DB-002. P1.1 materializa y verifica la candidata fuera de la ubicación Flyway del runtime. La [evidencia y manifiesto](CommerceCore_P1_1_Linea_Base_Verificacion.md) y el [estado de épicas/HU](CommerceCore_Estado_Epicas_HU.md) registran el corte. P1.2 espera autorización y P1.3/P1.4 siguen pendientes. P2/P3 conservan contratos y autorizaciones independientes.
+
+### CODEX-IMPL-P1-002 — Audit centralizado en candidata
+
+El escritor JTA común de Audit y cinco recorders ya están adaptados a V5 candidato. QA-P1-001 bloquea el cierre de onboarding con `commercecore_runtime` por capacidad de bloqueo de filas de Identity. La [evidencia Audit](../security/audit-centralizado-p1.md) distingue esa brecha de los permisos de Audit y registra QA-P1-002–004. Pendientes la decisión de QA-P1-001, autorización P1.3, P1.4, promoción coordinada y aceptación independiente. HU-019 conserva pendientes funcionales y operativos.
+
+### CODEX-IMPL-P1-002-R1 — cierre técnico P1.2 propuesto
+
+QA-P1-001 se resolvió conforme a QA-P1-001-D01. La función Identity de V2 y su consumidor JDBC preservan el bloqueo de cuentas sin UPDATE para runtime. Alta, auditoría correlacionada y rollback integral acreditados con OIDC y PostgreSQL temporales. Las 32 pruebas focalizadas del nuevo corte pasaron. [Evidencia R1](../security/audit-centralizado-p1.md#qa-p1-001-d01--resolución-y-verificación-r1). La candidata permanece aislada. P1.3, P1.4, la activación coordinada y la aceptación independiente mantienen sus gates. QA-P1-002–004 y el alcance restante de HU-019 siguen pendientes.
+
+### CODEX-IMPL-P1-003 — Alta y corrección internas de tasas tipadas
+
+El Líder Técnico confirmó el cierre técnico de P1.2 y la resolución de QA-P1-001. Con el diseño físico P1 aprobado, Catalog incorpora alta manual tipada y corrección por nueva revisión. Identity y Tenant revalidan después del bloqueo Catalog. La corrección usa CAS y mantiene la revisión, el puntero y Audit en una sola JTA. El permiso efectivo es `PURCHASE_EXCHANGE_RATE_UPDATE` con asignación explícita. P2 podrá llamar a los servicios internos bajo su propia autorización. PT-05, activación coordinada, QA-P1-002–004, P1.4 y aceptación independiente conservan gates propios. [Contrato y evidencia](CommerceCore_Diseno_Tecnico_EP09_003.md#p13--contrato-interno-de-tasas-tipadas).
