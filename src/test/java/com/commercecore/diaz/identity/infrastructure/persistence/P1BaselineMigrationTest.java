@@ -120,12 +120,14 @@ class P1BaselineMigrationTest {
                         root,tenant.tenant());
                 execute(c,"INSERT INTO category(category_id,tenant_id,code,name) VALUES (?,?,'B','ÁRBOL')",
                         duplicate,tenant.tenant());
-                Flyway latest=DatabaseStartup.migrator(jdbc,MIGRATOR_SECRET);
-                assertThrows(org.flywaydb.core.api.FlywayException.class, latest::migrate);
+                Flyway v7=Flyway.configure().dataSource(jdbc,MIGRATOR,MIGRATOR_SECRET)
+                        .locations(DatabaseStartup.LOCATION).initSql("SET ROLE " + OWNER).target("7")
+                        .ignoreMigrationPatterns("*:future","*:pending").load();
+                assertThrows(org.flywaydb.core.api.FlywayException.class, v7::migrate);
                 assertEquals(2L,scalar(c,"SELECT count(*) FROM category"));
                 assertEquals(0L,scalar(c,"SELECT count(*) FROM information_schema.columns WHERE table_name='category' AND column_name='version'"));
                 execute(c,"UPDATE category SET name='Arbol' WHERE category_id=?",duplicate);
-                assertEquals(1,DatabaseStartup.migrateAndValidate(latest).migrationsExecuted);
+                assertEquals(1,DatabaseStartup.migrateAndValidate(v7).migrationsExecuted);
                 assertEquals(1L,scalar(c,"SELECT count(*) FROM category WHERE status='INACTIVE' AND version=0 AND presentation_order IS NULL"));
                 assertEquals(2L,scalar(c,"SELECT count(*) FROM category"));
                 assertEquals(29L,scalar(c,"SELECT count(*) FROM permission"));
@@ -135,6 +137,45 @@ class P1BaselineMigrationTest {
                 assertSqlState("42501",() -> execute(c,"UPDATE category SET code='OTHER' WHERE category_id=?",root));
                 assertSqlState("42501",() -> execute(c,"DELETE FROM category WHERE category_id=?",root));
                 assertEquals(2L,scalar(c,"SELECT count(*) FROM category"));
+            }
+        }
+    }
+
+    @Test
+    void simpleProductUpgradeRejectsMalformedSkuAndPreservesLegacyRows() throws SQLException {
+        try(var upgrade=database()) {
+            upgrade.start();
+            String jdbc=url(upgrade);
+            DatabaseStartup.provision(jdbc,ADMIN,ADMIN_SECRET,MIGRATOR_SECRET,RUNTIME_SECRET);
+            var v7=Flyway.configure().dataSource(jdbc,MIGRATOR,MIGRATOR_SECRET)
+                    .locations(DatabaseStartup.LOCATION).initSql("SET ROLE " + OWNER).target("7")
+                    .ignoreMigrationPatterns("*:future","*:pending").load();
+            assertEquals(7,v7.migrate().migrationsExecuted);
+            var tenant=new TenantFixture(UUID.randomUUID(),UUID.randomUUID());
+            UUID category=UUID.randomUUID(),legacy=UUID.randomUUID(),bad=UUID.randomUUID(),composite=UUID.randomUUID();
+            var latest=DatabaseStartup.migrator(jdbc,MIGRATOR_SECRET);
+            try(var c=admin(upgrade)) {
+                seedTenant(c,tenant);
+                execute(c,"INSERT INTO category (tenant_id,category_id,code,name) VALUES (?,?,'A','Fixture')",tenant.tenant(),category);
+                execute(c,"""
+                        INSERT INTO product(tenant_id,product_id,category_id,sku,name,version,base_unit,status,structure_type)
+                        VALUES (?,?,?,'casco-001','Fixture',4,'CM','ARCHIVED','SIMPLE'),
+                               (?,?,?,'A--B','Incompatible',0,'UNIT','DRAFT','SIMPLE'),
+                               (?,?,?,'LEGACY_COMPOSITE','Composite',0,'UNIT','DRAFT','COMPOSITE')
+                        """,tenant.tenant(),legacy,category,tenant.tenant(),bad,category,tenant.tenant(),composite,category);
+                var failure=assertThrows(org.flywaydb.core.api.FlywayException.class,latest::migrate);
+                assertTrue(failure.getMessage().contains(bad.toString()));
+                assertEquals(3L,scalar(c,"SELECT count(*) FROM product"));
+                assertEquals(0L,scalar(c,"SELECT count(*) FROM information_schema.columns WHERE table_name='product' AND column_name='brand'"));
+                execute(c,"DELETE FROM product WHERE product_id=?",bad);
+                assertEquals(1,DatabaseStartup.migrateAndValidate(latest).migrationsExecuted);
+                assertEquals(1L,scalar(c,"SELECT count(*) FROM product WHERE sku='casco-001' AND version=4 AND base_unit='CM' AND status='ARCHIVED' AND brand IS NULL"));
+                assertEquals(1L,scalar(c,"SELECT count(*) FROM product WHERE sku='LEGACY_COMPOSITE' AND brand IS NULL"));
+                assertEquals(29L,scalar(c,"SELECT count(*) FROM permission"));
+            }
+            try(var c=DriverManager.getConnection(jdbc,RUNTIME,RUNTIME_SECRET)) {
+                assertSqlState("23505",() -> execute(c,"INSERT INTO product(tenant_id,category_id,sku,name) VALUES (?,?,'CASCO-001','Duplicate')",tenant.tenant(),category));
+                assertSqlState("23514",() -> execute(c,"INSERT INTO product(tenant_id,category_id,sku,name) VALUES (?,?,'A--B','Invalid')",tenant.tenant(),category));
             }
         }
     }

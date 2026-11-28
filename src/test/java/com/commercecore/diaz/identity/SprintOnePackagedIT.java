@@ -81,7 +81,7 @@ class SprintOnePackagedIT {
         }
         String category=given().auth().oauth2(adminA).contentType("application/json").body(Map.of("code","IT","name","Integration"))
                 .post(a+"/categories").then().statusCode(201).extract().path("categoryId");
-        String product=given().auth().oauth2(adminA).contentType("application/json").body(Map.of("sku","IT-SKU","name","Product","categoryId",category))
+        String product=given().auth().oauth2(adminA).contentType("application/json").body(Map.of("baseUnit","UNIT","sku","IT-SKU","name","Product","categoryId",category))
                 .post(a+"/products").then().statusCode(201).extract().path("productId");
         String prices=a+"/products/"+product+"/prices";
         given().auth().oauth2(adminA).contentType("application/json").body("{\"version\":0,\"retailPrice\":12,\"tiers\":[{\"minimumQuantity\":6,\"unitPrice\":10}]}").put(prices+"/sale").then().statusCode(204);

@@ -3,14 +3,19 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.List;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 public record Product(UUID id,UUID tenantId,UUID categoryId,String sku,String name,String description,Status status,
                       long version,Instant createdAt,Instant updatedAt,String baseUnit,boolean fractionalQuantitiesEnabled,
-                      Type type,UUID parentId,Map<String,String> attributes,boolean published,boolean everPublished,List<UUID> secondaryCategoryIds) {
+                      Type type,UUID parentId,Map<String,String> attributes,boolean published,boolean everPublished,
+                      List<UUID> secondaryCategoryIds,String brand) {
     public static final String DEFAULT_BASE_UNIT = "UNIT";
     private static final java.util.regex.Pattern BASE_UNIT = java.util.regex.Pattern.compile("[A-Z][A-Z0-9_]{0,31}");
     private static final java.util.regex.Pattern ATTRIBUTE_CODE = java.util.regex.Pattern.compile("[a-z][a-z0-9_-]{0,79}");
+    public static final String SIMPLE_SKU_FORMAT = "[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*";
+    private static final Pattern SIMPLE_SKU = Pattern.compile(SIMPLE_SKU_FORMAT);
     public enum Type { SIMPLE, VARIABLE, VARIANT, COMPOSITE }
     public enum Status {
         DRAFT, PENDING_RECEIPT, ACTIVE, INACTIVE, ARCHIVED;
@@ -32,6 +37,7 @@ public record Product(UUID id,UUID tenantId,UUID categoryId,String sku,String na
         secondaryCategoryIds=secondaryCategories(type,categoryId,secondaryCategoryIds);
         requireSku(type,sku);
         requireName(name);
+        brand=normalizeBrand(type,brand);
         attributes=variantAttributes(type,parentId,attributes);
         requireBaseUnit(baseUnit);
         if (published && (status != Status.ACTIVE || !everPublished))
@@ -42,12 +48,26 @@ public record Product(UUID id,UUID tenantId,UUID categoryId,String sku,String na
                    long version,Instant createdAt,Instant updatedAt,String baseUnit,boolean fractionalQuantitiesEnabled,
                    Type type,UUID parentId,Map<String,String> attributes,boolean published,boolean everPublished) {
         this(id,tenantId,categoryId,sku,name,description,status,version,createdAt,updatedAt,baseUnit,
-                fractionalQuantitiesEnabled,type,parentId,attributes,published,everPublished,List.of());
+                fractionalQuantitiesEnabled,type,parentId,attributes,published,everPublished,List.of(),null);
     }
 
     public Product withSecondaryCategories(List<UUID> categories) {
         return new Product(id,tenantId,categoryId,sku,name,description,status,version,createdAt,updatedAt,baseUnit,
-                fractionalQuantitiesEnabled,type,parentId,attributes,published,everPublished,categories);
+                fractionalQuantitiesEnabled,type,parentId,attributes,published,everPublished,categories,brand);
+    }
+
+    public static String normalizeSimpleSku(String sku) {
+        if(sku==null || sku.length()>80 || !SIMPLE_SKU.matcher(sku).matches())
+            throw new IllegalArgumentException("Invalid simple product SKU");
+        return sku.toUpperCase(Locale.ROOT);
+    }
+
+    public static String normalizeBrand(Type type,String brand) {
+        if(brand==null) return null;
+        String trimmed=brand.strip();
+        if(type!=Type.SIMPLE || trimmed.isEmpty() || trimmed.codePointCount(0,trimmed.length())>160)
+            throw new IllegalArgumentException("Invalid product brand");
+        return trimmed;
     }
 
     public static List<UUID> secondaryCategories(Type type,UUID primary,List<UUID> secondary) {

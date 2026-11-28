@@ -88,7 +88,7 @@ class P1CentralAuditHttpTest {
 
         String syntheticJwt = "eyJhbGciOiJIUzI1NiJ9.eyJleGFtcGxlIjp0cnVlfQ.synthetic-signature";
         UUID product = UUID.fromString(auth(operator)
-                .body(Map.of("categoryId", category, "sku", "P1-AUDIT", "name", "Producto",
+                .body(Map.of("categoryId", category, "baseUnit", "UNIT", "sku", "P1-AUDIT", "name", "Producto",
                         "description", "Ficha password=\"clave de prueba\" con " + syntheticJwt))
                 .post(path(tenant) + "/products").then().statusCode(201).extract().path("productId"));
         var created = event(product, "PRODUCT_CREATED");

@@ -677,3 +677,188 @@ git diff --check
 ```
 
 **Cierre técnico administrativo propuesto.** `clean verify` terminó con código 0. Surefire pasó 210 de 210 y Failsafe pasó 3 de 3, incluido `SprintOnePackagedIT`, con cero fallos, errores y omisiones. Se acreditaron instalación limpia, actualización V6→V7 con rechazo sin regularización automática, permisos efectivos de runtime, contrato HTTP/OpenAPI, clasificación y baja concurrentes, y rollback con fallo real de Audit. `git diff --check` devolvió 0. La ejecución se limitó a infraestructura temporal. Se mantiene pendiente la aceptación independiente. HU-007.05 sigue en G y la herencia de variantes en EP-04.
+
+### CODEX-IMPL-EP03-002 — Preflight de HU-008
+
+Entrada en `main`, HEAD `db946ac6c739c01fbaa31c5e31ed323419ea15e1` y árbol limpio. Los 7 SQL activos y 13 históricos coinciden con sus manifiestos. Se incorporó el SHA-256 de V7 al manifiesto activo. [Manifiesto](CommerceCore_Flyway_Candidata_SHA256.md#incremento-v7--hu-007).
+
+| Definición | Evidencia del corte | DoR y dependencia |
+|---|---|---|
+| 06 | `CreateProductRequest` y `ProductResource` exigen los datos básicos y el servidor asigna `UNIT` al omitir unidad. El producto carece de marca. CAT-D01–D06 ya protegen la clasificación. | Definir la transición a unidad explícita y la representación de marca. Imágenes y atributos siguen con sus propias dependencias. |
+| 07 | `V3__catalog.sql` reserva el SKU de cada tenant, también en archivados, con unicidad sobre `upper(btrim(sku))`. Java conserva el valor recibido y el PATCH carece de edición de SKU. Los nombres comerciales pueden coincidir. | Ratificar patrón exacto, tratamiento de los valores históricos y cambio en DRAFT con versión, bloqueo y Audit. |
+| 08 | Código de barras independiente especificado en EP03-002. | Reservado para su incremento. |
+| 09 | Alta DRAFT con moneda comercial, sin publicación ni existencias. El precio no configurado se distingue del cero configurado y el costo admite ausencia. | Confirmar alta seguida por escrituras monetarias separadas o alta atómica con importes opcionales. Indicador público pendiente de G. |
+| 10 | Rutas distintas y permisos específicos para precios, costos, estado y publicación. Las escrituras conservan el bloqueo de Catalog y Audit. El DTO general excluye costos y margen. | Preservar los permisos. La proyección pública y su estado de publicación conservan su dependencia de G. |
+
+**DoR administrativo pendiente.** Se elevan conjuntamente cuatro decisiones. Patrón ASCII por segmentos con guion, con detección de legados incompatibles y conservación de los valores compatibles. Corte de `baseUnit` obligatorio para nuevas altas SIMPLE. Marca opcional como texto de Catalog. Precios opcionales mediante las rutas existentes después del alta. Las alternativas y las recomendaciones se presentan al Líder Técnico. Se preservan las garantías vigentes de COMPOSITE, VARIABLE y VARIANT.
+
+Secuencia para reanudar tras el DoR, con `senior_developer` como responsable. Primero persistencia y compatibilidad V7→V8 si procede, con diagnóstico y pruebas de conservación. Después contrato y casos de uso SIMPLE con SKU versionado, clasificación, RBAC y Audit en la misma transacción. Por último, QA focalizada de HTTP, OpenAPI, concurrencia y rollback, seguida de una sola ejecución Java 21 de `clean verify`. El punto de control técnico precede a la aceptación independiente.
+
+Se corrigieron los cuatro resúmenes OpenAPI de categorías. El caso `OidcPlatformAuthorizationTest#openApiDocumentsAdministrativeEndpointsAndBearer` verificó el documento servido con Java 21.0.6, PostgreSQL y Keycloak temporales. Resultado 1/1, sin fallos, errores u omisiones.
+
+**DoR administrativo aprobado.** PROD-D01–D04 fijan el SKU ASCII y su conservación histórica, la unidad explícita para SIMPLE, la marca textual temporal y la configuración monetaria posterior al alta. Se autoriza V8 y la implementación administrativa de HU-008. La evolución de marcas se registra como DIF-008. [Decisiones aprobadas](CommerceCore_Acta_Refinamiento_EP03_001.md).
+
+```powershell
+mvn -o '-Dquarkus.datasource.devservices.enabled=false' '-Dtest=OidcPlatformAuthorizationTest#openApiDocumentsAdministrativeEndpointsAndBearer' test
+git diff --check
+```
+
+### CODEX-IMPL-EP03-002 — Entrega administrativa HU-008
+
+V8 valida los SKU históricos de SIMPLE antes de alterar el esquema y añade `brand` nullable. El diagnóstico cuenta las filas incompatibles y muestra hasta veinte pares tenant/producto. La unicidad existente incluye archivados. Las escrituras nuevas validan el SKU original como ASCII y lo almacenan en mayúsculas. Se conservan los valores históricos compatibles y las unidades previas.
+
+| Definición | Cambio y evidencia | Dependencia |
+|---|---|---|
+| 06 | Alta SIMPLE con unidad explícita, clasificación validada y marca opcional. Contrato OpenAPI y prueba HTTP de campos obligatorios y opcionales. | Multimedia, HU-010 y DIF-008. |
+| 07 | SKU normalizado en altas y cambios; modificación solo en DRAFT con CAS, Audit y bloqueo. Pruebas HTTP de formato, reserva de archivados y carreras. Prueba V7→V8 de conservación, diagnóstico y unicidad. | — |
+| 08 | Código de barras independiente del SKU. | Incremento propio. |
+| 09 | Alta DRAFT con precio y costo ausentes. Pruebas de alta y activación sin precio y de diferencia entre ausencia y cero. | «Consultar precio» en G. |
+| 10 | Autorización específica para costos, precios, estados y publicación. Se conserva la privacidad, la versión y el rollback con Audit. | Proyección y estado de publicación en G. |
+
+Archivos de implementación: `V8__simple_product_registration.sql`, `ProductResource`, `CreateProductRequest`, `ProductPatchRequest`, `ProductResponse`, `CreateProduct`, `ProductPatch`, `ProductAdministrationService`, `Product`, `JdbcProductStore` y `ProductAuditEvent`. Se modificaron las pruebas `OidcPlatformAuthorizationTest`, `P1BaselineMigrationTest`, `P1CentralAuditHttpTest` y `SprintOnePackagedIT`. El ajuste OpenAPI de categorías del preflight se conserva en `CategoryResource`.
+
+Se actualizaron el acta EP03-001, el backlog de diferidas, la matriz de HU, este plan, la trazabilidad, el manifiesto de Flyway y la documentación API de productos simples y precios.
+
+La primera ejecución focalizada pasó 19 de 20 casos, incluidos los 15 del grupo Flyway. La prueba OpenAPI detectó que el escáner infería el tipo de SKU como arreglo. El esquema de entrada declara ahora explícitamente texto y la prueba HTTP focalizada pasó 1 de 1 al repetirla. Java efectivo `21.0.6`. Bases temporales PostgreSQL 18 y Keycloak mediante Testcontainers.
+
+La única pasada `clean verify` ejecutó 213 casos Surefire. Pasaron 212, con un fallo de fixture en la matriz de transiciones, cero errores y cero omisiones. El fixture derivaba el SKU del literal `PENDING_RECEIPT`. Se sustituyó el guion bajo solo en el SKU sintético y se conservaron el estado y las aserciones originales. El empaquetado se reanuda con `verify` sobre el caso corregido y las tres pruebas Failsafe.
+
+```powershell
+java -version
+mvn -o '-Dquarkus.datasource.devservices.enabled=false' '-Dtest=OidcPlatformAuthorizationTest#simpleProductSkuBrandAndCommercialSeparation+simpleProductSkuRacesPreserveUniquenessAndVersion+simpleProductsHttpOptimisticLockAndTenantIsolation+openApiDocumentsAdministrativeEndpointsAndBearer+variantsHaveIndependentPricesAndScopedProductManagement,P1BaselineMigrationTest' test
+mvn -o '-Dquarkus.datasource.devservices.enabled=false' '-DskipITs=false' clean verify
+mvn -o '-Dquarkus.datasource.devservices.enabled=false' '-DskipITs=false' '-Dtest=OidcPlatformAuthorizationTest#verifiesStatusTransitionMatrixAndPublicationOnBothRoutes' verify
+git diff --check
+```
+
+**Cierre técnico administrativo propuesto.** El caso corregido pasó 1 de 1 y `verify` terminó con código 0, incluidas las tres pruebas Failsafe con el JAR y la ruta activa de Flyway. El resultado consolidado es 213 de 213 casos únicos Surefire y 3 de 3 Failsafe, cada caso aprobado al cierre. Se verificaron la actualización V7→V8, la instalación limpia, la reversión de V8 ante datos incompatibles, preservación de legado, contratos HTTP y OpenAPI, carreras de SKU y rollback por fallo real de Audit. Los siete hashes activos de entrada y trece históricos coinciden, V8 figura en el manifiesto y `git diff --check` devolvió 0. Las bases utilizadas fueron desechables. G y la aceptación independiente conservan sus pendientes.
+
+### CODEX-IMPL-EP03-003 — Preflight y DoR de HU-010
+
+Entrada en `main`, HEAD `db946ac6c739c01fbaa31c5e31ed323419ea15e1`, con cambios de HU-008 preexistentes. V8 estaba sin rastrear y su contenido coincide con el manifiesto. Coinciden los 8 SHA-256 activos y los 13 históricos. V9 es la siguiente versión disponible.
+
+| Definición | Evidencia actual | Brecha y dependencia |
+|---|---|---|
+| 21 | V4 usa FK de producto y definición con tenant en `product_attribute_value`. | Falta autorización y API de atributos por empresa. |
+| 22 | V4 tiene código, nombre y tipo. Sus índices separan códigos globales y por categoría. | Unificar unicidad por tenant y añadir ciclo de vida, indicadores, datos opcionales y versión. |
+| 23 | V4 admite TEXT, NUMBER, BOOLEAN, DATE y OPTION. El valor es JSONB sin enlace entre su forma y el tipo declarado. | Distinguir siete tipos, validar valores y resolver precisión y unidad. |
+| 24 | V4 tiene un solo `category_id` nullable por definición. V7 aporta la jerarquía y categorías secundarias. | Asociación múltiple y resolución de herencia. |
+| 25 | V4 tiene `required` en la definición. `ProductAdministrationService.applyStatusChange` autoriza y revalida bajo el bloqueo y comparte la transición individual y masiva. | Obligatoriedad por asociación y validación previa a ACTIVE en el mismo flujo. Definir el efecto de cambios sobre productos activos. |
+| 26 | V4 conserva `options_json`. | Falta identidad de opción y referencia verificable por tenant y atributo, además de contrato de selección. |
+| 27 | VARIANT usa `variant_attributes` como mapa textual e índice de unicidad por padre. | Preparar IDs estables sin modificar el JSONB, su contrato ni su índice. HU-021 conserva las reglas generadoras y la compatibilidad específica de variantes. |
+| 28 | V4 carece de servicio de atributos y de control sobre cambios de tipo u opciones usadas. | Definir mutaciones compatibles, límites y control de referencias históricas. |
+| 29 | V4 carece de estados de atributos y el valor referencia a producto con borrado físico en cascada. | Baja lógica, política de vigencia e historial y protección de las referencias. CAT-D04 permite eliminar categorías aunque conserven vínculos de atributos. |
+| 30 | V4 carece de indicadores. | Guardar visibilidad y filtro con la regla aprobada. La proyección y los filtros públicos efectivos quedan en G. |
+| 31 | La matriz de EP02-002 aprueba cuatro permisos. Los SQL activos carecen de códigos `ATTRIBUTE_*` y de un permiso legado de atributos. `PRODUCT_UPDATE` opera hoy el producto y su mapa de variantes. | Registrar los códigos aprobados sin asignaciones automáticas y separar definición, opciones, asociaciones y valores. Aprovisionamiento real en I. |
+
+**DoR pendiente.** Se elevan juntas las decisiones de representación y migración, identidad, tipos y límites, selección, precedencia de herencia, impacto en activos y reclasificación, ciclo de vida y contratos de concurrencia. Siguen aprobados los siete tipos, la obligación por categoría principal, el aporte opcional de secundarias, las restricciones de baja, la privacidad pública y la matriz RBAC de EP02-002. Se conserva el corte de 216 casos de HU-008 como evidencia anterior.
+
+Propuestas para decisión, sin efecto sobre los contratos vigentes:
+
+1. Reutilizar las identidades V4 y usar columnas tipadas con CHECK y claves referenciales compuestas. Crear relaciones para categorías y opciones. V9 conserva UUID, valida las filas compatibles y aborta ante colisiones o tipos y ámbitos ambiguos. Requieren mapeo explícito NUMBER, OPTION y vínculos globales sin alcance confirmado.
+2. Código inmutable por tenant, con minúsculas ASCII y reserva tras baja, siguiendo el patrón de códigos de variantes vigente. Nombre obligatorio, editable y sin unicidad transversal. Mantener los límites V4 de 80 y 140 caracteres, respectivamente, e iniciar en ACTIVE, interno y con filtro apagado.
+3. Usar BIGINT con signo, NUMERIC(18,6) exacto, BOOLEAN y DATE ISO, con texto de hasta 2000 caracteres. Reutilizar el formato de unidad base para los tipos numéricos, sin conversiones ni redondeos. Validar límites antes del bind.
+4. Referenciar opciones mediante UUID estable, acotado por tenant y atributo. Proponer etiqueta recortada y única por atributo, sin distinguir mayúsculas y conservando tildes. Selección única como un ID y múltiple como conjunto de IDs sin duplicados. Un conjunto vacío equivale a retirar el valor. Una opción inactiva conserva sus usos previos. La baja de opciones utilizadas queda bloqueada también cuando tienen referencias históricas.
+5. Unificar por ID las asociaciones resueltas. La obligatoriedad se acumula por la línea principal y las secundarias solo suman atributos opcionales. Las categorías inactivas conservan sus vínculos históricos. Las categorías eliminadas conservan sus referencias y dejan de aportar reglas efectivas.
+6. Validar la configuración final antes de activar o reclasificar. Rechazar un cambio de requisitos, una reclasificación o un traslado que dejen un producto activo incompleto. Permitir reclasificación y ajustes compatibles de valores en la misma transacción. Retener los valores fuera de alcance como históricos. V9 diagnostica los activos incompatibles sin cambiar su estado.
+7. Conservar referencias de archivados e historial. Una asociación efectiva o un valor vigente impide la baja de la definición. Una referencia exclusivamente histórica se conserva. Proteger cambios de tipo y unidad que reinterpreten valores históricos. Separar la retirada de un valor o asociación de su trazabilidad.
+8. Aplicar CAS de definición a sus metadatos, opciones y asociaciones, y CAS de producto a sus valores. Reutilizar Audit centralizado con snapshots y actor en la transacción. Proponer `ATTRIBUTE_UPDATE` para altas, ediciones e inactivaciones de opciones y para asociaciones, y `ATTRIBUTE_DELETE` para bajas de una definición o de una opción sin referencias. Reutilizar `PRODUCT_UPDATE` para el campo separado de valores configurables de SIMPLE, COMPOSITE y VARIABLE bajo la versión de producto. Mantener el alta y el mapa VARIANT actuales.
+
+| Hito propuesto | Alcance, dependencia y punto de control |
+|---|---|
+| HU-010.1 | V9, persistencia y catálogo de permisos, sujeto a la aprobación del DoR. Verificar instalación y actualización V8→V9, diagnóstico, integridad física y preservación de valores y variantes. |
+| HU-010.2 | Administración, opciones, asociaciones y valores con el mismo bloqueo de Catalog, CAS y Audit. Verificar HTTP/OpenAPI, aislamiento, permisos independientes, herencia, estados y rollback. |
+| HU-010.3 | Integrar las guardas en la transición de estado y los cambios que afecten requisitos dentro de la misma transacción. Verificar carreras, ambas rutas de activación y regresión Java 21 en infraestructura temporal. |
+
+Responsable de los hitos propuestos: `senior_developer`, WIP 1. Pendientes V9, implementación y pruebas de HU-010 hasta ratificar el DoR.
+
+### CODEX-DOR-EP03-003 — Dictamen y gates de HU-010
+
+**27/11/2026 · DOR_READY_WITH_CONDITIONS.** ATTR-D01–D08 cuentan con aprobación funcional expresa. El contraste anterior queda como antecedente. Esta revisión valida estáticamente los puntos de integración y registra condiciones para HU-010.1. [Reglas canónicas](CommerceCore_Acta_Refinamiento_EP03_001.md#hu-010--decisiones-aprobadas-el-27112026) · [Criterios y evidencia futura](../security/trazabilidad-refinamiento.md#criterios-hu-010).
+
+#### Compatibilidad por componente
+
+| Componente y evidencia | Resultado estático | Cambio previsto y evidencia pendiente |
+|---|---|---|
+| ADR-017 y capas de Catalog | El dueño de definiciones y valores es Catalog. Identity y Audit ya publican contratos. | Agregar dominio, casos de uso, puertos, JDBC y DTO en Catalog. Mantener acceso a Identity/Audit por contrato. Validar dependencias de módulos. |
+| V4, `attribute_definition` y `product_attribute_value` | Incompatibilidad confirmada del esquema: catálogo de cinco tipos, dos índices de unicidad parciales, una categoría/flag por definición, JSONB de valores y opciones y `fk_pav_product` con ON DELETE CASCADE. Las FK compuestas de tenant son reutilizables. | V9 define integridad compuesta y tipos, relaciones de asociación y uso de opciones, unicidad incluso tras baja, vigencia e historial. Sustituir la cascada preservando referencias. Comparar esquema y filas en temporal. |
+| V7, `JdbcCategoryStore` y `CategoryAdministrationService` | La jerarquía de tres niveles y las secundarias aportan base para resolver herencia. CAT-D04 conserva la baja de categoría con referencias de atributos. | Evaluar reglas y todos los afectados bajo lock cuando cambie la jerarquía o la efectividad. Conservar referencias a categorías eliminadas sin otorgarles efecto. Probar traslados, baja y permanencia de clasificaciones inactivas. |
+| V8, `ProductResource`, `ProductAdministrationService` y `JdbcProductStore` | Alta y PATCH tienen contrato definido, FK tenant-scoped y CAS. Las dos rutas de estado comparten `applyStatusChange`, con relectura tras lock, validación previa a escritura y Audit en la misma transacción. La guarda de obligatorios falta en el código actual. | Integrar valores tipados y recálculo de clasificación en la mutación versionada. Integrar guarda para ACTIVE individual/masivo y preservación de los contratos de HU-008 y HU-009. Verificar conflicto de versión y rollback. |
+| VARIANT, `Product.ATTRIBUTE_CODE`, V3 y EP04-30/35 | El patrón `[a-z][a-z0-9_-]{0,79}` satisface ATTR-D02. El mapa textual y `uq_product_variant_attributes` siguen siendo la representación vigente, con reglas de HU-021 posteriores. | Reutilizar el patrón sin migrar el mapa ni cambiar su índice, valores, alta o activación. Verificar que la guarda futura y el preflight no apliquen reglas nuevas de HU-021. |
+| `JdbcCategoryStore.lockHierarchy` | `pg_advisory_xact_lock` transaccional bajo READ COMMITTED, con clave `commercecore:catalog:category:` derivada del tenant y timeout de adquisición de 3 s. Es cooperativo y no protege SQL que lo omite. | Usar la misma clave antes de comprobar reglas y escribir en todos los caminos relevantes. Autorizar antes y después, relectura y evaluación final en la misma transacción con Audit. Probar concurrencia real y cobertura de todos los escritores. H/I conservan su alcance. |
+| Identity, `TenantAuthorizationService`, V2 y EP02-002 | Reutilizable para permisos efectivos. No existen códigos `ATTRIBUTE_*` ni permiso legado equivalente en las migraciones activas. | Registrar los cuatro códigos con V9, sin asignaciones automáticas ni cambios a los tres permisos protegidos de TENANT_ADMIN. Probar grants técnicos de mínimo privilegio, revocación y aislamiento. Aprovisionamiento real en I. |
+| `AuditEventWriter`, `JdbcProductAuditRecorder`, DTO REST y `ProblemExceptionMapper` | Hay contrato central de escritura en la transacción y convenciones de 400, 404 no divulgativo y 409. Faltan DTO de atributos, eventos específicos y representación numérica por cadenas. | Diseñar contratos de entrada/salida, validación, paginación y errores. Añadir eventos y snapshots pertinentes por agregado sin repetir INSERT de Audit. Demostrar rollback SQL, correlación y OpenAPI. |
+
+#### V9 futura y condiciones
+
+V9 partirá de V8 mediante migración incremental. Identificar por tenant las definiciones, los productos, las asociaciones legadas simples o globales, `required`, `options_json` y `value_json`. Conservar UUID, valores y vínculos compatibles con claves compuestas. Definir evidencia duradera de uso de opción y vigencia/historial de valores. Eliminar la cascada de `fk_pav_product` en el diseño futuro, preservando sus garantías de pertenencia. La referencia de atributo a categoría sigue viva aunque la categoría pierda su efecto. La unicidad de código abarcará definiciones eliminadas.
+
+La precondición de ejecución en un conjunto de datos es un diagnóstico de códigos y etiquetas incompatibles, duplicados, tipos, opciones, ámbitos y ACTIVE afectados, con mapeos autorizados donde se requieran. Verificar compatibilidad antes de conversiones o restricciones. Los datos no inspeccionados durante este corte pueden contener NUMBER, OPTION o atributos sin categoría. Para el ensayo se prevén instalación limpia y V8→V9 en PostgreSQL temporal, casos con mapeo explícito y casos que abortan con conteos y UUID intactos. Probar SQL de runtime, refs cruzadas, uso histórico y verificación Flyway. Antes de cualquier futuro corte persistente se requiere autorización propia, diagnóstico, conciliación, respaldo y recuperación acordados.
+
+| ID | Hallazgo y clasificación | Severidad | Bloquea HU-010.1 | Resolución previa o evidencia exigida |
+|---|---|---|---|---|
+| HU010-R01 | V4 admite códigos repetidos por categoría, tipos ambiguos y JSONB sin forma por tipo. Incompatibilidad confirmada de esquema; datos reales desconocidos. | Alta | Condiciona el diseño de V9. Bloquea ejecutar sobre datos incompatibles. | Definir chequeos, mapeos autorizados y diagnósticos. No tratar la ausencia de filas en pruebas como evidencia de una base operativa. |
+| HU010-R02 | `fk_pav_product` contiene ON DELETE CASCADE. Incompatibilidad confirmada de integridad histórica. | Alta | Sí, si el diseño conserva la cascada. | Revisar el modelo de historial, FK sin cascada destructiva y trazabilidad de opción usada antes de autorizar el subhito. |
+| HU010-R03 | El lock de Catalog es cooperativo y la guarda ACTIVE falta. Riesgo de mutación concurrente en escritores fuera del protocolo. | Alta | Condición de diseño; evidencia dinámica en HU-010.2/.3. | Inventariar escritores de requisitos, opciones, clasificación, estado y valores. Probar transacciones independientes y fallo real de Audit. H/I queda fuera. |
+| HU010-R04 | ATTR-D06 dice «ningún producto ACTIVE» y ATTR-D08 excluye nuevas reglas VARIANT. Riesgo potencial si aparecen valores tipados legados ligados a VARIANT o un requisito se interpreta sobre ellos. | Alta | Condicional, si el diseño o diagnóstico encuentra un caso que exige cambiar el contrato VARIANT. | Mantener el camino vigente de VARIANT. Elevar el caso al responsable sin inferir equivalencias ni introducir una guarda nueva de HU-021. |
+| HU010-R05 | Un NUMERIC con escala declarada puede normalizar a escala antes de que un CHECK vea el valor. Compatibilidad de contratos y precisión pendiente de prueba. | Media | Condiciona el diseño de escritura. | Validar la cadena exacta antes del bind y documentar qué garantiza el adaptador y qué garantiza el esquema. Verificar límites, escala y permisos de escritores. |
+| HU010-R06 | V8 sin rastrear en la fotografía inicial. Riesgo de reproducibilidad del corte. | Media | No para formalización. | Identificar contenido por SHA-256 y conservar el estado preexistente. Revalidar Git al autorizar HU-010.1. |
+
+#### Plan posterior y control de alcance
+
+| Subhito | Entrada y alcance | Evidencia de salida |
+|---|---|---|
+| HU-010.1 · Persistencia y RBAC | Autorización independiente y revisión de V9, mapeo, FK/historial y ACL. Definiciones, opciones, asociaciones, valores vigentes e históricos, cuatro códigos y migración conservadora. | Instalación limpia, V8→V9, aborto controlado, preservación y permisos efectivos en temporal. CA-HU010-01–04, 06, 11, 13. |
+| HU-010.2 · Dominio y API | Autorización independiente después de HU-010.1. Servicios, herencia, valores, CAS, RBAC, Audit y REST. | HTTP/OpenAPI, aislamiento, fallos reales de Audit y contratos de las escrituras. Activación coordinada con HU-010.3 para caminos que dependen de la guarda. CA-HU010-03–07, 09, 11–15. |
+| HU-010.3 · Integración y QA | Autorización independiente después de HU-010.2. Integración de invariantes en ambos recorridos de estado, requisitos, reclasificación, jerarquía y valores. | Pruebas de transacciones independientes, rollback, aislamiento, regresión Java 21 y evidencia DoD. CA-HU010-08–16. |
+
+WIP 1, responsable `senior_developer`. Los 216 casos de HU-008 son evidencia histórica consolidada, 213 Surefire y 3 Failsafe, con corrección de un fixture y `verify` focalizado. No se repitió la ejecución. DIF-008, HU-021, G/H/I, P2–P5, conversiones de unidades/tipos, regularización automática y cambios de arquitectura quedan fuera y no son bloqueantes por sí mismos. Próximo gate recomendado: revisar las condiciones de HU-010.1 y, una vez resueltas las de diseño y alcance, tramitar su autorización expresa. El análisis de datos operativos y sus mapeos condiciona su futura ejecución, no se presume concluido.
+
+La auditoría futura reutilizará las acciones y snapshots del contrato central. En definiciones debe distinguir alta, edición, inactivación, reactivación y baja con versión. En opciones debe conservar el ID y cambios de etiqueta, orden o estado. En asociaciones, el ID de categoría, alta/retirada y obligatoriedad anterior/nueva. En valores, producto, atributo, valor o IDs de opción anteriores/nuevos y paso a histórico. Los cambios de estado del producto reutilizan los eventos vigentes, con correlación común en lotes. Los nombres técnicos de eventos quedan para el diseño de HU-010.2. Actores y permisos provienen del contexto efectivo.
+
+Control documental del 27/11/2026. Se comprobaron 8 decisiones, 16 criterios, los tres subhitos y sus vínculos. Se compararon los 8 SHA-256 activos y 13 históricos con sus manifiestos, incluidos los bytes preexistentes de V8. HEAD e índice se conservaron y `git diff --check` devolvió 0. Los cambios previos de código y pruebas de HU-008 permanecen intactos. V9, la ejecución de pruebas y los cambios de implementación quedan fuera de este corte.
+
+### CODEX-DESIGN-EP03-003 — Diseño físico de HU-010.1
+
+**27/11/2026 · DESIGN_READY_WITH_CONDITIONS.** Se propone una tabla de revisiones de valores con vigencia única, FK discriminadas, evidencia relacional duradera de opciones usadas e historial protegido. La transición futura V8→V9 exige conciliación transaccional y staging solo de migrador con mapeos autorizados. La revisión secuencial de `qa_concurrency` confirmó que el diseño corregido carece de hallazgos críticos o altos abiertos para persistencia aislada. El diagnóstico de datos, la delimitación VARIANT, los ensayos en temporal y el corte operativo posterior conservan condiciones explícitas. [Diseño, QA y matriz HU010-R01–R06](CommerceCore_Diseno_Tecnico_HU010.md#10-revisión-independiente-y-resolución).
+
+HU-010.1 espera aprobación de las decisiones físicas A1–A4 y autorización expresa. Su alcance propuesto comprende V9, modelo tipado, historia, catálogo RBAC y ACL técnicas con pruebas aisladas. HU-010.2/.3 mantienen gates propios. La futura entrada en servicio exige escritor compatible y guardas integradas de ACTIVE y Audit. En este corte se preservaron los 8 hashes activos y 13 históricos y el índice vacío. Se realizaron solo verificaciones documentales.
+
+### CODEX-IMPL-EP03-003 — Gate 0 de HU-010.1
+
+El responsable aprobó A1–A4 y las precisiones de entrada el 27/11/2026. HU-010.1 queda autorizada en infraestructura desechable, con V9 candidata bajo `src/test/resources/db/hu010-candidate`. La ubicación operativa de `DatabaseStartup` sigue en `classpath:db/migration` y el histórico conserva su ubicación. No se concederá EXECUTE de mutación a runtime. Preflight en `main`, HEAD `db946ac6c739c01fbaa31c5e31ed323419ea15e1`, índice vacío y verificación de 8 hashes activos y 13 históricos. Java 21.0.6 y Maven 3.9.11. La evidencia de HU-008 es histórica. [Diseño aprobado para el corte aislado](CommerceCore_Diseno_Tecnico_HU010.md).
+
+### CODEX-IMPL-EP03-003 — HU-010.1 verificación técnica
+
+Gate 4 concluyó con estado **`HU010_1_TECHNICALLY_VERIFIED`**, limitado a persistencia tipada aislada. V9 permaneció en `src/test/resources/db/hu010-candidate/V9__typed_catalog_attributes.sql`, sin promoción al Flyway activo ni acceso a bases persistentes. SHA-256 final V9: `8e9a7cc81278a80ffc15742b0e5e82bdd24732b7960bc5937dda4f2452960a3c`; V8 preexistente: `c1675850f5147fa28eba8019cd853215d6ee33c354c3382de97b826d89893002`. Gate 0 reportó los ocho hashes activos y trece históricos verificados; las migraciones anteriores permanecieron intactas.
+
+Evidencia reportada: JDK 21.0.6, Maven 3.9.11 y PostgreSQL temporal 18.7. La ejecución focal del implementador fue 54/54 (17 candidatas + 37 regresiones). Tras resolver hallazgos, la suite candidata quedó en 19 casos; QA independiente ejecutó 19/19 con exit 0. Se registraron siete aplicaciones V9 confirmadas, trece abortos esperados con V8 preservada y cuatro reejecuciones idempotentes sin pendientes. Cobertura única pertinente: 56 (19 candidatas + 37 regresiones distintas); los 216 casos de HU-008 son evidencia histórica, no sumada. Comando QA: `mvn -o '-Dquarkus.datasource.devservices.enabled=false' '-Dtest=Hu010CandidateTest' test`.
+
+Hallazgos corregidos antes del dictamen: error SQL `42601` en diagnóstico; fixture que esperaba `23503` cuando la restricción diferida produjo `23001`; CAS para contendientes con la misma versión; comprobación de ACL de actualización por columna; y sanitización/conteo de diagnósticos. La corrida final observó contención con mecanismos PostgreSQL y confirmó que la operación perdedora no deja una revisión residual. Dictamen independiente QA: **FAVORABLE**, sin hallazgos críticos/altos abiertos para HU-010.1 aislada.
+
+No se ejecutó Failsafe ni regresión integral `clean verify`; no se verificaron servicios/endpoints de HU-010.2, guardas de activación/Audit de HU-010.3, mapeos con datos operativos, promoción ni aceptación independiente del propietario. Persisten los gates HU-010.2/.3, datos/mapeos y habilitación operativa. Este dictamen no declara HU-010 completa ni autoriza el siguiente incremento.
+
+### CODEX-IMPL-EP03-003 — Gate 0 HU-010.2
+
+**Autorización:** ATTR-D01–D08 y A1–A4 ratificadas; cierre técnico de HU-010.1 aceptado; HU-010.2 autorizada solo en infraestructura aislada. OBS-HU010-001–006 aprobadas como observaciones a resolver, no como defectos ya corregidos. Se excluyen HU-010.3, producción/datos persistentes, promoción de V9, commits, push y despliegues. WIP 1. No iniciar antes de resolver los bloqueos registrados en el diseño técnico.
+
+**Preflight:** `main` HEAD `db946ac6c739c01fbaa31c5e31ed323419ea15e1`; índice inicialmente vacío; 26 modificados y cuatro no rastreados preservados. Ocho migraciones activas, trece históricas y V9 candidata contrastadas con manifiestos. V8 SHA-256 `c1675850f5147fa28eba8019cd853215d6ee33c354c3382de97b826d89893002`; V9 `8e9a7cc81278a80ffc15742b0e5e82bdd24732b7960bc5937dda4f2452960a3c`. Java 21.0.6, Maven 3.9.11, Flyway 12.0.0, Docker 29.9.3, PostgreSQL temporal 18.7; Keycloak 26.7.4 local disponible, no iniciado.
+
+**Revisión secuencial, solo lectura:** `senior_developer` y luego `qa_concurrency` confirmaron OBS-001 y OBS-004. `hu010_write_value` (V9 líneas 652–729) tiene un `p_id`, aplica CAS/incremento obligatorio por éxito y devuelve UUID de revisión o NULL también al retirar. Dos escrituras con v rechazan la segunda y revierten si se propaga; llamadas encadenadas v, v+1 confirman v+2 aun en la misma JTA. MULTI_SELECT cubre opciones de un solo atributo. `JdbcProductStore.update` incrementa versión también. OBS-001 es alto y bloqueante para una operación lógica multiatributo: elevar decisión técnica expresa entre candidata complementaria limitada a pruebas (lista de cambios, un CAS v→v+1, historial y Audit en JTA) y recorte aprobado a un valor por operación con pendientes explícitos. Sin decisión no iniciar implementación afectada; no modificar SQL ni usar DML directo.
+
+OBS-003 está pendiente como contrato JSON tipado y OpenAPI: INTEGER/DECIMAL como cadenas exactas, boolean/fecha/UUID y conjunto, más distinción PATCH entre omisión y retirada. No se considera implementado por la prueba SQL.
+
+OBS-004 es alta y bloqueante para el contrato de errores: `P0001` y el mismo mensaje/Raise en V9 líneas 550–552 y 666–668 agrupan ausencia, versión, estado, ARCHIVED y VARIANT; hay ramas que agrupan opciones no disponibles. Propuesta: relectura estricta después del lock y diagnósticos SQL estructurados para causas residuales, con fallback sanitizado para desconocidos. No se presume necesario cambiar V9 para mapear causas distinguibles en la aplicación.
+
+**Ejecución focalizada acreditada:** `mvn -q '-Dquarkus.datasource.devservices.enabled=false' '-Dtest=Hu010CandidateTest#finiteExactTypedValuesAndPhysicalGuards+valueWritersShareCatalogLockAndUsePostLockTime' test`, salida 0; Surefire 2/2, cero fallos/errores/omisiones. V9 candidata en Testcontainers y fixtures de escritura con rol acotado. Acredita precisión, guardas físicas, contención/lock y, junto con inspección, CAS individual y rollback SQL de valor. No acredita batch, API/RBAC, fallo real de Audit ni regresión nueva. No se suman 19/19 ni 56 previos ni 216 históricos.
+
+| Observación | Estado Gate 0 | Evidencia/pendiente |
+|---|---|---|
+| OBS-001 | Alta, bloqueante | Semántica de versionamiento de solicitud multiatributo requiere decisión técnica expresa. |
+| OBS-002 | Pendiente dinámico | Lecturas y privilegios temporales: gates posteriores. |
+| OBS-003 | Pendiente dinámico | JSON tipado, PATCH y contrato OpenAPI: gates posteriores. |
+| OBS-004 | Alta, bloqueante | Diagnóstico preciso/sanitizado requiere decisión técnica expresa sobre casos agrupados. |
+| OBS-005 | Pendiente dinámico | Rollback ante fallo real de Audit: evidencia futura. |
+| OBS-006 | Pendiente dinámico | Aislamiento V8/V9, endpoints y no activación ordinaria: evidencia futura. |
+
+**Dictamen:** `HU010_2_BLOCKED`; gates 1–5 sin iniciar. HU-010.1 conserva su cierre técnico aislado y aceptación independiente pendiente. Referencias: [diseño, contratos propuestos y hallazgos](CommerceCore_Diseno_Tecnico_HU010.md#codex-impl-ep03-003--gate-0-hu-0102), [matriz de trazabilidad](../security/trazabilidad-refinamiento.md#codex-impl-ep03-003--hu-0102--gate-0).

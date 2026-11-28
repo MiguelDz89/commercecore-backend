@@ -1,5 +1,21 @@
 # Catálogo propuesto de roles, privilegios, funciones y triggers PostgreSQL
 
+## HU-010.1 · controles verificados en la candidata aislada
+
+Este inventario corresponde a `src/test/resources/db/hu010-candidate/V9__typed_catalog_attributes.sql`. El arranque ordinario sigue en V1–V8. El propietario es `commercecore_owner`; el migrador asume el propietario para Flyway. `commercecore_runtime` y PUBLIC carecen de permisos sobre las tablas y funciones nuevas. `hu010_fixture_writer` existe solo en PostgreSQL desechable y recibe EXECUTE sobre las cinco firmas operativas probadas, sin DML directo ni membresía de propietario.
+
+| Función o control | Firma y comprobación |
+|---|---|
+| `hu010_create_definition` | `(uuid,uuid,text,text,text,text,text,integer,boolean,boolean)`. SECURITY DEFINER, alta bajo lock y restricciones de identidad. |
+| `hu010_edit_definition` | `(uuid,uuid,bigint,text,text,text,integer,boolean,boolean,text)`. SECURITY DEFINER, CAS, unidad con historia y baja protegida. |
+| `hu010_write_option` | `(uuid,uuid,bigint,uuid,text,integer,text,boolean)`. SECURITY DEFINER, CAS de definición y conservación de opciones usadas. |
+| `hu010_write_association` | `(uuid,uuid,bigint,uuid,boolean)`. SECURITY DEFINER, CAS de definición y vigencia histórica. |
+| `hu010_write_value` | `(uuid,uuid,bigint,uuid,text,uuid[])`. SECURITY DEFINER, CAS de producto, entrada numérica exacta y renovación/retirada atómica. |
+| Auxiliares y triggers | `hu010_parse_integer(text)`, `hu010_parse_decimal(text)`, `hu010_parse_date(text)`, `hu010_lock_catalog(uuid)`, `hu010_nonempty_multi()`. Sin EXECUTE a runtime/PUBLIC. Los triggers diferibles `hu010_multi_value_shape` y `hu010_multi_member_shape` comprueban cardinalidad al confirmar. |
+| Staging | `hu010_stage.approved_batch` se aprovisiona solo en fixtures autorizados. V9 verifica propietario y privilegios efectivos, incluido UPDATE por columna, antes de consumirlo. |
+
+Las cinco rutinas fijan `search_path=pg_catalog,pg_temp` y califican los objetos. La evidencia QA incluye denegación de DML/EXECUTE a runtime, permisos temporales por firma, espera CAS observada y rechazo de ACL de staging por columna. Los permisos de aplicación, las guardas ACTIVE y Audit funcional tienen gates posteriores. [Evidencia y límites HU-010.1](../refinamiento/CommerceCore_Diseno_Tecnico_HU010.md#codex-impl-ep03-003--cierre-técnico-hu-0101).
+
 > **DB-003.** `DatabaseStartup` provisiona owner NOLOGIN, migrador y runtime con las ACL ya acreditadas. El migrador asume el owner para aplicar y validar la línea base activa. El JAR recibe la cuenta runtime y el arranque ordinario tiene migrate y validate desactivados. Se conserva la ACL de PG-F10 y la lectura acotada de Audit. [Arranque coordinado](../../README.md#arranque-coordinado-del-jar).
 
 ## QA-P1-001-D01 — Función Identity de candidata V2

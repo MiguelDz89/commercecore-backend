@@ -308,7 +308,7 @@ Prioridades y secuencia internas de referencia: P0 = seguridad/fundacional; P1 =
 | HU-007 | Gestionar categorías | EP-03 | P1 | Refinamiento funcional aprobado; ver acta EP03-001 |
 | HU-008 | Registrar productos simples | EP-03 | P1 | Refinamiento funcional aprobado; contraste técnico pendiente |
 | HU-009 | Consultar/actualizar productos y estados | EP-03 | P1 | Refinamiento funcional aprobado; numerales 11–20 recuperados, contraste técnico pendiente |
-| HU-010 | Configurar atributos de productos | EP-03 | P1 | Refinamiento funcional aprobado; contraste técnico pendiente |
+| HU-010 | Configurar atributos de productos | EP-03 | P1 | ATTR-D01–D08 aprobadas el 27/11/2026. DOR_READY_WITH_CONDITIONS, implementación por subhito pendiente de autorización. |
 | HU-011 | Registrar productos compuestos | EP-04 | P1 | Refinamiento funcional aprobado; contraste técnico pendiente |
 | HU-012 | Gestionar composiciones y versiones BOM | EP-04 | P1 | Refinamiento funcional aprobado; contraste técnico pendiente |
 | HU-013 | Configurar modalidades de preparación | EP-04 | P1 | Refinamiento funcional aprobado; contraste técnico pendiente |
@@ -429,6 +429,8 @@ Consolidado de decisiones expresas del usuario del chat de QA/PO, incluyendo apr
 ### EP-03 — refinamiento funcional aprobado
 
 HU-007, HU-008, HU-009 y HU-010 están refinadas funcionalmente. El [acta EP03-001](CommerceCore_Acta_Refinamiento_EP03_001.md), complementada mediante EP03-002, contiene reglas 01–31, campos de categoría y criterios positivos y negativos para pruebas futuras. La recuperación de los numerales 11–20 y de campos de categoría está resuelta. Las reglas nuevas requieren contraste técnico; los cierres históricos de D/E/F mantienen su alcance. EP-04 es la siguiente épica a refinar, sin autorizar implementación.
+
+**HU-010 · 27/11/2026.** ATTR-D01–D08 precisan almacenamiento tipado relacional y migración conservadora, clases de valores, opciones e historial, resolución de obligatoriedad, protección de productos ACTIVE y API con permisos y versiones separados. Se conserva el contrato vigente de VARIANT. La versión pública corresponde a G. [Reglas aprobadas](CommerceCore_Acta_Refinamiento_EP03_001.md#hu-010--decisiones-aprobadas-el-27112026) · [DoR y plan](plan-ejecucion.md#codex-dor-ep03-003--dictamen-y-gates-de-hu-010).
 
 
 ### EP-04 — refinamiento funcional aprobado

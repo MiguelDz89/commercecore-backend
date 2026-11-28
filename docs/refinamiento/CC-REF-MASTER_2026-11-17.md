@@ -483,3 +483,7 @@ QA-P1-001 se resolvió conforme a QA-P1-001-D01. La función Identity de V2 y su
 ### CODEX-IMPL-P1-003 — Alta y corrección internas de tasas tipadas
 
 El Líder Técnico confirmó el cierre técnico de P1.2 y la resolución de QA-P1-001. Con el diseño físico P1 aprobado, Catalog incorpora alta manual tipada y corrección por nueva revisión. Identity y Tenant revalidan después del bloqueo Catalog. La corrección usa CAS y mantiene la revisión, el puntero y Audit en una sola JTA. El permiso efectivo es `PURCHASE_EXCHANGE_RATE_UPDATE` con asignación explícita. P2 podrá llamar a los servicios internos bajo su propia autorización. PT-05, activación coordinada, QA-P1-002–004, P1.4 y aceptación independiente conservan gates propios. [Contrato y evidencia](CommerceCore_Diseno_Tecnico_EP09_003.md#p13--contrato-interno-de-tasas-tipadas).
+
+### CODEX-DOR-EP03-003 — HU-010 · 27/11/2026
+
+ATTR-D01–D08 aprobadas funcionalmente y formalizadas. La inspección estática recomienda **DOR_READY_WITH_CONDITIONS**. HU-010.1, .2 y .3 se ejecutarán en WIP 1, cada uno con autorización independiente. V9 se reserva como siguiente migración incremental y su ejecución depende de las condiciones de integridad y preservación del legado. La actividad actual tiene alcance documental. HU-021, G/H/I, DIF-008 y P2–P5 conservan sus gates. [Acta](CommerceCore_Acta_Refinamiento_EP03_001.md#hu-010--decisiones-aprobadas-el-27112026) · [Dictamen y plan](plan-ejecucion.md#codex-dor-ep03-003--dictamen-y-gates-de-hu-010).

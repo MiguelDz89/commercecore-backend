@@ -765,11 +765,24 @@ class OidcPlatformAuthorizationTest {
         assertTrue(categorySchemas.path("ProductResponse").path("properties").has("secondaryCategoryIds"));
         assertTrue(document.path("paths").path(categories+"/{categoryId}/deactivation").has("post"));
         assertTrue(document.path("paths").path(categories+"/{categoryId}/reactivation").has("post"));
+        var paths=document.path("paths");
+        assertTrue(paths.path(categories).path("post").path("summary").asText().endsWith("CATEGORY_CREATE"));
+        assertTrue(paths.path(categories+"/{categoryId}").path("patch").path("summary").asText().endsWith("CATEGORY_UPDATE"));
+        for(String transition:java.util.List.of("deactivation","reactivation")) {
+            assertTrue(paths.path(categories+"/{categoryId}/"+transition).path("post")
+                    .path("summary").asText().endsWith("CATEGORY_UPDATE"));
+        }
         String products="/api/v1/tenants/{tenantId}/products";
         assertTrue(document.path("paths").path(products).has("get"));
         assertTrue(document.path("paths").path(products).has("post"));
         assertTrue(document.path("paths").path(products+"/{productId}").has("get"));
         assertTrue(document.path("paths").path(products+"/{productId}").has("patch"));
+        var createProperties=categorySchemas.path("CreateProductRequest").path("properties");
+        assertEquals("string",createProperties.path("sku").path("type").asText());
+        assertTrue(createProperties.path("baseUnit").path("description").asText().contains("SIMPLE"));
+        assertTrue(createProperties.has("brand"));
+        assertTrue(categorySchemas.path("ProductPatchRequest").path("properties").has("sku"));
+        assertTrue(categorySchemas.path("ProductResponse").path("properties").has("brand"));
     }
 
     @Test
@@ -1171,7 +1184,8 @@ class OidcPlatformAuthorizationTest {
         var states = java.util.List.of("DRAFT", "PENDING_RECEIPT", "ACTIVE", "INACTIVE", "ARCHIVED");
         for (boolean batch : new boolean[]{false, true}) {
             for (String source : states) {
-                String product = createStatusProduct(admin, fixture, java.util.Map.of("sku", "MATRIX-" + batch + "-" + source, "name", source));
+                String sku = "MATRIX-" + batch + "-" + source.replace('_', '-');
+                String product = createStatusProduct(admin, fixture, java.util.Map.of("sku", sku, "name", source));
                 UUID productId = UUID.fromString(product);
                 for (String target : states) {
                     try (var connection = fixtures.open(); var statement = connection.prepareStatement("UPDATE product SET status=?,version=0,published=?,ever_published=true WHERE tenant_id=? AND product_id=?")) {
@@ -1912,6 +1926,7 @@ class OidcPlatformAuthorizationTest {
     private static String createStatusProduct(String admin, StatusFixture fixture, java.util.Map<String, ?> values) {
         var request = new java.util.HashMap<String, Object>(values);
         request.put("categoryId", fixture.category());
+        request.putIfAbsent("baseUnit", "UNIT");
         return given().auth().oauth2(admin).contentType("application/json").body(request)
                 .post(fixture.products()).then().statusCode(201).extract().path("productId");
     }
@@ -2010,7 +2025,7 @@ class OidcPlatformAuthorizationTest {
                 .body(java.util.Map.of("code","MONEDA","name","Moneda"))
                 .post(base+"/categories").then().statusCode(201).extract().path("categoryId");
         UUID product=UUID.fromString(given().auth().oauth2(token).contentType("application/json")
-                .body(java.util.Map.of("categoryId",category,"sku","CURRENCY","name","Cable"))
+                .body(java.util.Map.of("categoryId",category,"baseUnit","UNIT","sku","CURRENCY","name","Cable"))
                 .post(base+"/products").then().statusCode(201).extract().path("productId"));
         String prices=base+"/products/"+product+"/prices";
         given().auth().oauth2(token).get(prices).then().statusCode(200).body("currency",is("EUR"));
@@ -2629,7 +2644,7 @@ class OidcPlatformAuthorizationTest {
                 .body(java.util.Map.of("version",0,"parentCategoryId",root))
                 .patch(base+"/"+parent).then().statusCode(409);
 
-        var product=java.util.Map.of("categoryId",parent,"sku","CLASSIFIED","name","Producto",
+        var product=java.util.Map.of("categoryId",parent,"baseUnit","UNIT","sku","CLASSIFIED","name","Producto",
                 "secondaryCategoryIds",java.util.List.of(secondary));
         String productId=given().auth().oauth2(admin).contentType("application/json").body(product)
                 .post(fixture.products()).then().statusCode(201).body("secondaryCategoryIds[0]",is(secondary))
@@ -2654,7 +2669,7 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"name","Editado"))
                 .patch(productPath).then().statusCode(200).body("secondaryCategoryIds[0]",is(secondary));
         given().auth().oauth2(admin).contentType("application/json")
-                .body(java.util.Map.of("categoryId",parent,"sku","NEW","name","Nuevo","secondaryCategoryIds",java.util.List.of(secondary)))
+                .body(java.util.Map.of("categoryId",parent,"baseUnit","UNIT","sku","NEW","name","Nuevo","secondaryCategoryIds",java.util.List.of(secondary)))
                 .post(fixture.products()).then().statusCode(409);
         for (var invalid : java.util.List.of(java.util.List.of(parent),java.util.List.of(secondary,secondary))) {
             given().auth().oauth2(admin).contentType("application/json")
@@ -2670,7 +2685,7 @@ class OidcPlatformAuthorizationTest {
                 .body(java.util.Map.of("code","ARCHIVE","name","Histórica"))
                 .post(base).then().statusCode(201).extract().path("categoryId");
         String archived=given().auth().oauth2(admin).contentType("application/json")
-                .body(java.util.Map.of("categoryId",archiveCategory,"sku","OLD","name","Archivado"))
+                .body(java.util.Map.of("categoryId",archiveCategory,"baseUnit","UNIT","sku","OLD","name","Archivado"))
                 .post(fixture.products()).then().statusCode(201).extract().path("productId");
         given().auth().oauth2(admin).contentType("application/json")
                 .body(java.util.Map.of("target","ARCHIVED","version",0,"reason","Fin de uso"))
@@ -2702,7 +2717,7 @@ class OidcPlatformAuthorizationTest {
             var associate=workers.submit(() -> {
                 start.await();
                 return given().auth().oauth2(admin).contentType("application/json")
-                        .body(java.util.Map.of("categoryId",fixture.category(),"sku","RACE","name","Producto",
+                        .body(java.util.Map.of("categoryId",fixture.category(),"baseUnit","UNIT","sku","RACE","name","Producto",
                                 "secondaryCategoryIds",java.util.List.of(secondary)))
                         .post(fixture.products()).statusCode();
             });
@@ -2761,19 +2776,19 @@ class OidcPlatformAuthorizationTest {
         String base="/api/v1/tenants/"+tenant+"/products",base2="/api/v1/tenants/"+tenant2+"/products";
         given().get(base).then().statusCode(401);given().auth().oauth2("invalid").get(base).then().statusCode(401);
         given().auth().oauth2(outsider).get(base).then().statusCode(404);
-        var product=java.util.Map.of("categoryId",category,"sku","sku-abc","name","Filtro","description","Inicial");
+        var product=java.util.Map.of("categoryId",category,"baseUnit","UNIT","sku","sku-abc","name","Filtro","description","Inicial");
         var created=given().auth().oauth2(admin).contentType("application/json").body(product).post(base);
         created.then().statusCode(201).body("status",is("DRAFT")).body("version",is(0));
         assertFalse(created.asString().contains("salePrice"));String id=created.jsonPath().getString("productId");
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"sku","  SKU-ABC  ","name","Otro")).post(base).then().statusCode(409);
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",foreign,"sku","SKU-ABC","name","Otro tenant")).post(base2).then().statusCode(201);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"baseUnit","UNIT","sku","SKU-ABC","name","Otro")).post(base).then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",foreign,"baseUnit","UNIT","sku","SKU-ABC","name","Otro tenant")).post(base2).then().statusCode(201);
         for(String bad:java.util.List.of(foreign,UUID.randomUUID().toString()))
-            given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",bad,"sku",UUID.randomUUID().toString(),"name","No" )).post(base).then().statusCode(404);
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",inactive,"sku","NO-ACTIVO","name","No")).post(base).then().statusCode(409);
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"sku","PRICE","name","No","salePrice",1)).post(base).then().statusCode(400);
+            given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",bad,"baseUnit","UNIT","sku",UUID.randomUUID().toString(),"name","No" )).post(base).then().statusCode(404);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",inactive,"baseUnit","UNIT","sku","NO-ACTIVO","name","No")).post(base).then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"baseUnit","UNIT","sku","PRICE","name","No","salePrice",1)).post(base).then().statusCode(400);
         given().auth().oauth2(admin).queryParam("sku"," SKU-AB ").queryParam("name","filt").queryParam("categoryId",category).queryParam("status","DRAFT").queryParam("limit",1)
                 .get(base).then().statusCode(200).body("items.size()",is(1));
-        given().auth().oauth2(admin).get(base+"/"+id).then().statusCode(200).body("sku",is("sku-abc"));
+        given().auth().oauth2(admin).get(base+"/"+id).then().statusCode(200).body("sku",is("SKU-ABC"));
         String member=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("accountId",outsiderAccount.toString()))
                 .post("/api/v1/tenants/"+tenant+"/memberships").then().statusCode(201).extract().path("membershipId");
         given().auth().oauth2(outsider).post("/api/v1/tenants/"+tenant+"/memberships/"+member+"/acceptance").then().statusCode(200);
@@ -2785,10 +2800,10 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(outsider).get(base+"/"+id).then().statusCode(200);
         given().auth().oauth2(outsider).contentType("application/json").body(java.util.Map.of("version",0,"name","No"))
                 .patch(base+"/"+id).then().statusCode(404);
-        given().auth().oauth2(outsider).contentType("application/json").body(java.util.Map.of("categoryId",category,"sku","NO-PERM","name","No"))
+        given().auth().oauth2(outsider).contentType("application/json").body(java.util.Map.of("categoryId",category,"baseUnit","UNIT","sku","NO-PERM","name","No"))
                 .post(base).then().statusCode(404);
         given().auth().oauth2(admin).get(base2+"/"+id).then().statusCode(404);
-        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"sku","NEW")).patch(base+"/"+id).then().statusCode(400);
+        given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"sku","NEW_")).patch(base+"/"+id).then().statusCode(400);
         var start=new java.util.concurrent.CountDownLatch(1);var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             java.util.concurrent.Callable<Integer> a=() -> {start.await();return given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0,"name","Primero")).patch(base+"/"+id).statusCode();};
@@ -2800,7 +2815,7 @@ class OidcPlatformAuthorizationTest {
         UUID tenantId=UUID.fromString(tenant),productId=UUID.fromString(id);
         assertEquals(1,sqlCount("SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action='PRODUCT_UPDATED'",tenantId,productId));
         String publicationProduct=given().auth().oauth2(admin).contentType("application/json")
-                .body(java.util.Map.of("categoryId",category,"sku","PUBLICATION-EDIT","name","Antes"))
+                .body(java.util.Map.of("categoryId",category,"baseUnit","UNIT","sku","PUBLICATION-EDIT","name","Antes"))
                 .post(base).then().statusCode(201).extract().path("productId");
         UUID publicationId=UUID.fromString(publicationProduct);
         try(var connection=fixtures.open();var update=connection.prepareStatement(
@@ -2823,8 +2838,8 @@ class OidcPlatformAuthorizationTest {
                 st.execute("CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id='"+tenant+"' AND NEW.entity_type='PRODUCT' THEN RAISE EXCEPTION 'audit failure'; END IF; RETURN NEW; END $$");
                 st.execute("CREATE TRIGGER "+trigger+" BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION "+function+"()");
             }
-            given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",1,"name","No persistir")).patch(base+"/"+id).then().statusCode(500);
-            assertEquals(1,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND version=1 AND name<>'No persistir'",tenantId,productId));
+            given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",1,"name","No persistir","sku","ROLLBACK-SKU","brand","Fallida")).patch(base+"/"+id).then().statusCode(500);
+            assertEquals(1,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND version=1 AND name<>'No persistir' AND sku='SKU-ABC' AND brand IS NULL",tenantId,productId));
         } finally {try(var c=fixtures.open();var st=c.createStatement()){
             st.execute("DROP TRIGGER IF EXISTS "+trigger+" ON audit_event");st.execute("DROP FUNCTION IF EXISTS "+function+"()");
         }}
@@ -2833,7 +2848,7 @@ class OidcPlatformAuthorizationTest {
         var gate=new java.util.concurrent.CountDownLatch(1);var concurrent=java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             java.util.concurrent.Callable<Integer> make=() -> {gate.await();return given().auth().oauth2(admin).contentType("application/json")
-                    .body(java.util.Map.of("categoryId",raceCategory,"sku","RACE-SKU","name","Carrera")).post(base).statusCode();};
+                    .body(java.util.Map.of("categoryId",raceCategory,"baseUnit","UNIT","sku","RACE-SKU","name","Carrera")).post(base).statusCode();};
             java.util.concurrent.Callable<Integer> disable=() -> {
                 gate.await();
                 return given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",0))
@@ -2847,6 +2862,127 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("version",1,"name","Archivado")).patch(base+"/"+id).then().statusCode(409);
         try(var c=fixtures.open();var q=c.prepareStatement("UPDATE tenant SET status='SUSPENDED' WHERE tenant_id=?")){q.setObject(1,tenantId);q.executeUpdate();}
         given().auth().oauth2(admin).get(base).then().statusCode(404);
+    }
+
+    @Test
+    void simpleProductSkuBrandAndCommercialSeparation() throws Exception {
+        String admin=token(KeycloakRealmResource.ADMIN,"commercecore-api");
+        var fixture=statusFixture(admin);
+        var payload=new java.util.HashMap<String,Object>(java.util.Map.of(
+                "categoryId",fixture.category(),"sku","casco-001","name","Casco"));
+        simplePost(admin,fixture,payload).then().statusCode(400);
+        for(Object invalidUnit:java.util.Arrays.asList(null,"","unit",7)) {
+            payload.put("baseUnit",invalidUnit);
+            simplePost(admin,fixture,payload).then().statusCode(400);
+        }
+        payload.put("baseUnit","UNIT");
+        for(String required:java.util.List.of("sku","name","categoryId")) {
+            Object saved=payload.remove(required);
+            simplePost(admin,fixture,payload).then().statusCode(400);
+            payload.put(required,saved);
+        }
+        for(Object invalidSku:java.util.List.of("", "A".repeat(81), " A", "A ", "A B", "A--B", "-A", "A-", "A_B", "Aß", "Ａ", 42)) {
+            payload.put("sku",invalidSku);
+            simplePost(admin,fixture,payload).then().statusCode(400);
+        }
+        payload.put("sku","casco-001");
+        payload.put("brand","    ");
+        simplePost(admin,fixture,payload).then().statusCode(400);
+        payload.put("brand","X".repeat(161));
+        simplePost(admin,fixture,payload).then().statusCode(400);
+        payload.put("brand","  Ácme Perú  ");
+        payload.put("retailPrice",0);
+        simplePost(admin,fixture,payload).then().statusCode(400);
+        payload.remove("retailPrice");
+        String product=simplePost(admin,fixture,payload).then().statusCode(201)
+                .body("sku",is("CASCO-001")).body("brand",is("Ácme Perú"))
+                .body("baseUnit",is("UNIT")).body("status",is("DRAFT")).extract().path("productId");
+        String path=fixture.products()+"/"+product;
+        simplePost(admin,fixture,payload).then().statusCode(409);
+        payload.put("sku","CASCO001");
+        simplePost(admin,fixture,payload).then().statusCode(201);
+        given().auth().oauth2(admin).get(path+"/prices").then().statusCode(200)
+                .body("configured",is(false)).body("retailPrice",org.hamcrest.Matchers.nullValue());
+        given().auth().oauth2(admin).get(path+"/prices/cost").then().statusCode(404);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"version\":0,\"retailPrice\":0,\"tiers\":[]}")
+                .put(path+"/prices/sale").then().statusCode(404);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"version\":0,\"cost\":0}").put(path+"/prices/cost").then().statusCode(404);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"version\":0,\"cost\":0}").patch(path).then().statusCode(400);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"version\":0,\"sku\":\"casco-002\"}").patch(path).then().statusCode(200)
+                .body("sku",is("CASCO-002")).body("brand",is("Ácme Perú"));
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"version\":0,\"sku\":\"stale\"}").patch(path).then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"version\":1,\"brand\":null}").patch(path).then().statusCode(200)
+                .body("brand",org.hamcrest.Matchers.nullValue());
+        payload.put("sku","CASCO-001");
+        simplePost(admin,fixture,payload).then().statusCode(201);
+        payload.put("sku","A".repeat(80));
+        simplePost(admin,fixture,payload).then().statusCode(201);
+        UUID id=UUID.fromString(product);
+        assertEquals(1,sqlCount("""
+                SELECT count(*) FROM audit_event WHERE tenant_id=? AND entity_id=? AND action='PRODUCT_UPDATED'
+                  AND before_data->>'sku'='CASCO-001' AND after_data->>'sku'='CASCO-002'
+                  AND after_data->>'brand'='Ácme Perú'
+                """,fixture.tenant(),id));
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"target\":\"ACTIVE\",\"version\":2}").patch(path+"/status").then().statusCode(200);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"version\":3,\"sku\":\"reserved\"}").patch(path).then().statusCode(409);
+        given().auth().oauth2(admin).contentType("application/json")
+                .body("{\"target\":\"ARCHIVED\",\"version\":3,\"reason\":\"Fin de uso\"}").patch(path+"/status").then().statusCode(200);
+        payload.put("sku","CASCO-002");
+        simplePost(admin,fixture,payload).then().statusCode(409);
+    }
+
+    @Test
+    void simpleProductSkuRacesPreserveUniquenessAndVersion() throws Exception {
+        String admin=token(KeycloakRealmResource.ADMIN,"commercecore-api");
+        var fixture=statusFixture(admin);
+        var body=java.util.Map.of("categoryId",fixture.category(),"baseUnit","UNIT","sku","NEW-SKU","name","Carrera");
+        assertEquals(java.util.Set.of(201,409),race(
+                () -> simplePost(admin,fixture,body).statusCode(),() -> simplePost(admin,fixture,body).statusCode()));
+        String first=createStatusProduct(admin,fixture,java.util.Map.of("sku","FIRST","name","Primero"));
+        String second=createStatusProduct(admin,fixture,java.util.Map.of("sku","SECOND","name","Segundo"));
+        assertEquals(java.util.Set.of(200,409),race(
+                () -> skuPatch(admin,fixture,first,"TARGET"),() -> skuPatch(admin,fixture,second,"target")));
+        assertEquals(1,sqlCount("SELECT count(*) FROM product WHERE tenant_id=? AND sku='TARGET'",fixture.tenant()));
+        String transitioning=createStatusProduct(admin,fixture,java.util.Map.of("sku","TRANSITION","name","Estado"));
+        String path=fixture.products()+"/"+transitioning;
+        assertEquals(java.util.Set.of(200,409),race(
+                () -> skuPatch(admin,fixture,transitioning,"DRAFT-EDIT"),
+                () -> given().auth().oauth2(admin).contentType("application/json")
+                        .body(java.util.Map.of("version",0,"target","ACTIVE")).patch(path+"/status").statusCode()));
+        assertEquals(1,sqlCount("""
+                SELECT count(*) FROM product WHERE tenant_id=? AND product_id=? AND version=1
+                  AND ((sku='DRAFT-EDIT' AND status='DRAFT') OR (sku='TRANSITION' AND status='ACTIVE'))
+                """,fixture.tenant(),UUID.fromString(transitioning)));
+    }
+
+    private static int skuPatch(String token,StatusFixture fixture,String product,String sku) {
+        return given().auth().oauth2(token).contentType("application/json")
+                .body(java.util.Map.of("version",0,"sku",sku)).patch(fixture.products()+"/"+product).statusCode();
+    }
+
+    private static java.util.Set<Integer> race(java.util.concurrent.Callable<Integer> a,java.util.concurrent.Callable<Integer> b) throws Exception {
+        var gate=new java.util.concurrent.CountDownLatch(1);
+        var workers=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first=workers.submit(() -> {gate.await();return a.call();});
+            var second=workers.submit(() -> {gate.await();return b.call();});
+            gate.countDown();
+            return java.util.Set.of(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS));
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    private static io.restassured.response.Response simplePost(String token,StatusFixture fixture,java.util.Map<String,?> input) {
+        return given().auth().oauth2(token).contentType("application/json").body(input).post(fixture.products());
     }
 
     @Test
@@ -2955,7 +3091,7 @@ class OidcPlatformAuthorizationTest {
         String base="/api/v1/tenants/"+tenant;
         grantCategory(tenant,"CATALOG_MANAGER","CATEGORY_CREATE");
         String category=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("code","P","name","Precios")).post(base+"/categories").then().statusCode(201).extract().path("categoryId");
-        String product=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"sku","PRICES","name","Producto")).post(base+"/products").then().statusCode(201).extract().path("productId");
+        String product=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"baseUnit","UNIT","sku","PRICES","name","Producto")).post(base+"/products").then().statusCode(201).extract().path("productId");
         String path=base+"/products/"+product+"/prices";
         String other=token(KeycloakRealmResource.OTHER,"commercecore-api");UUID otherAccount=provision(other);
         var otherSetup=new java.util.HashMap<>(setup);otherSetup.put("slug","other-prices-"+UUID.randomUUID());otherSetup.put("initialAdministratorAccountId",otherAccount.toString());
@@ -3058,7 +3194,7 @@ class OidcPlatformAuthorizationTest {
         given().auth().oauth2(admin).contentType("application/json").body("{\"version\":6,\"cost\":1}").put(path+"/cost").then().statusCode(409);
         given().auth().oauth2(admin).contentType("application/json").body("{\"version\":6,\"retailPrice\":1,\"tiers\":[]}").put(path+"/sale").then().statusCode(409);
         UUID tenantId=UUID.fromString(tenant);
-        String matrixProduct=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"sku","PERMISSION-MATRIX","name","Matrix")).post(base+"/products").then().statusCode(201).extract().path("productId");
+        String matrixProduct=given().auth().oauth2(admin).contentType("application/json").body(java.util.Map.of("categoryId",category,"baseUnit","UNIT","sku","PERMISSION-MATRIX","name","Matrix")).post(base+"/products").then().statusCode(201).extract().path("productId");
         String matrixPath=base+"/products/"+matrixProduct+"/prices";
         given().auth().oauth2(admin).contentType("application/json").body("{\"version\":0,\"retailPrice\":12,\"tiers\":[]}").put(matrixPath+"/sale").then().statusCode(204);
         long matrixVersion=1;

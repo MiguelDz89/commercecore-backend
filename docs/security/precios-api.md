@@ -38,7 +38,7 @@ Los importes admiten valores desde cero y múltiplos de 0.01 por debajo de 10¹�
 
 ## Contrato B de cantidades y unidad
 
-El alta empresarial admite el campo booleano opcional fractionalQuantitiesEnabled, con valor predeterminado false. Las operaciones de producto devuelven baseUnit y fractionalQuantitiesEnabled. La creación sin unidad conserva UNIT como recuento genérico. Los códigos de unidad admiten A–Z, dígitos y guion bajo, con inicial alfabética y hasta 32 caracteres. El PATCH de producto requiere la versión vigente para modificar la unidad o modalidad individual.
+El alta empresarial admite el campo booleano opcional fractionalQuantitiesEnabled, con valor predeterminado false. Las operaciones de producto devuelven baseUnit y fractionalQuantitiesEnabled. Las altas SIMPLE exigen baseUnit y el cliente envía UNIT para el recuento genérico. Los demás tipos conservan UNIT al omitir el campo. Los códigos de unidad admiten A–Z, dígitos y guion bajo, con inicial alfabética y hasta 32 caracteres. El PATCH de producto requiere la versión vigente para modificar la unidad o modalidad individual.
 
 La cotización acepta cantidades positivas de hasta tres decimales, con punto decimal y un máximo de 999999999999999.999. Si la empresa o el producto tienen la modalidad desactivada, se acepta únicamente una cantidad numéricamente entera. Los umbrales nuevos siguen empezando en dos unidades. Los umbrales almacenados son decimales exactos. Se conservan y pueden consultarse los umbrales históricos que ya admitía V5. La cotización de una lista con umbrales fraccionarios incompatibles devuelve 409 hasta corregirla. Los números de escala distinta se comparan por su valor.
 

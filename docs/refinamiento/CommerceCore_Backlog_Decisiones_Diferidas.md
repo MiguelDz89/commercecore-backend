@@ -29,7 +29,7 @@ OBS-004 normaliza las decisiones diferidas como DIF-001–DIF-005. Se conservan 
 | EP-02 / HU-031 | Verificación documental de identidad/relación con empresa y procedimiento excepcional paso a paso. | Autoservicio ordinario si conserva correo; un superadministrador para excepción, WebAuthn, motivo, auditoría y alerta; sin suplantación. |
 | EP-02 / HU-029 | Diseñar reautenticación, vigencia y tratamiento de MFA opcional no configurado. | WebAuthn obligatorio para superadministradores y TOTP obligatorio para administradores empresariales. |
 | EP-02 / HU-030 | Definición 25 pendiente de detalle dentro del MVP: persistencia, reintentos, idempotencia, fallos, canales y operación. | Clasificación, destinatarios, canales y umbral inicial 5/15/15 aprobados en acta EP02-002. |
-| EP-03 / HU-007; EP-03 / HU-010 | Contrastar con implementación los nombres funcionales aprobados CATEGORY_READ/CREATE/UPDATE/DELETE y ATTRIBUTE_READ/CREATE/UPDATE/DELETE. | Separación funcional aprobada en EP02-002; no duplicar permisos existentes. |
+| EP-03 / HU-010 | Preparar V9, mapeos conservadores y catálogo ATTRIBUTE_READ/CREATE/UPDATE/DELETE en HU-010.1 bajo autorización independiente. | Los códigos y reglas están aprobados por EP02-002 y ATTR-D01–D08. Las asignaciones reales corresponden a I. HU-007 acreditó el corte administrativo CATEGORY_* con V7. |
 | EP-10 / HU-022A/B | Diseño de tablas públicas, historial y compatibilidad con F en G. | Tres permisos independientes por acción; edición no actualiza publicación; elegibilidad y auditoría. |
 | EP-09 / HU-020 | Contrastar default de costos para Administrador con matriz técnica vigente. | `PRODUCT_COST_READ` y `PRODUCT_COST_UPDATE` separados; lectura no implica escritura; no exposición no autorizada. |
 | EP-08 / HU-019 | Diseño técnico/comercial de archivo y recuperación histórica, cotización, evidencia y SLA. | `AUDIT_READ`, aislamiento por tenant, inmutabilidad, retención mínima de cinco años y ventana inicial de un año configurable. |
@@ -64,3 +64,11 @@ Diferidos: compuestos como componentes y BOM recursivas; conversiones controlada
 ## Capacidades futuras de precios y ventas — EP09-001
 
 Sin asignar nueva épica, HU o ID: cupones/promociones, precios por cliente/temporada, descuentos personalizados, ventas multimoneda, facturación/impuestos detallados, costo automático de BOM, valoración de inventario, cotizaciones formales y reglas transaccionales de compra/venta. Una venta futura sin precio de lista requiere determinar y justificar el precio mediante procedimiento autorizado. Una venta futura con precio unitario cero requiere correo y bandeja al administrador y advertencia al vendedor; registrar precio cero en catálogo no genera esas alertas. Detalles de confirmación y ejecución se refinan en ventas. Véase [EP09-001, definición 31](CommerceCore_Acta_Refinamiento_EP09_001.md). Se conservan DIF-001–DIF-007.
+
+## DIF-008 — Administración de marcas
+
+Evolución posterior a la representación textual temporal de [PROD-D03](CommerceCore_Acta_Refinamiento_EP03_001.md#hu-008--productos-simples-definiciones-0610). Alcanza la administración de una entidad BRAND con identificador propio, aislamiento multiempresa, RBAC, ciclo de vida y unicidad. PRODUCT se asociará por `brand_id`. La transición deberá conciliar y migrar los valores textuales, preservar referencias históricas y contemplar búsqueda y filtrado por marca. El diseño físico, los permisos y las reglas definitivas requieren aprobación futura.
+
+## Dependencias conservadas de HU-010
+
+HU-021 conserva generación de combinaciones, atributos específicos y nuevas reglas de VARIANT. G conserva proyección, filtros públicos y PENDIENTE_PUBLICACION. H/I, DIF-008 y P2–P5 mantienen sus gates. La conversión posterior de tipos de atributo, la conversión automática de unidades, la regularización masiva automática y los cambios de arquitectura quedan fuera del incremento. Este registro conserva los identificadores diferidos vigentes. [DoR de HU-010](plan-ejecucion.md#codex-dor-ep03-003--dictamen-y-gates-de-hu-010).

@@ -25,7 +25,7 @@ import javax.sql.DataSource;
 
 @ApplicationScoped @Transactional(Transactional.TxType.MANDATORY)
 public class JdbcProductStore implements ProductStore {
-    private static final String FIELDS="product_id,tenant_id,category_id,sku,name,description,status,version,created_at,updated_at,base_unit,fractional_quantities_enabled,structure_type,parent_id,variant_attributes,published,ever_published";
+    private static final String FIELDS="product_id,tenant_id,category_id,sku,name,description,status,version,created_at,updated_at,base_unit,fractional_quantities_enabled,structure_type,parent_id,variant_attributes,published,ever_published,brand";
     private static final String READ_FIELDS=FIELDS+"""
             ,ARRAY(SELECT sc.category_id FROM product_secondary_category sc
                    WHERE sc.tenant_id=product.tenant_id AND sc.product_id=product.product_id)
@@ -39,8 +39,8 @@ public class JdbcProductStore implements ProductStore {
     @Override public Product insert(UUID tenant,UUID actor,CreateProduct command,String currency){
         String sql="""
                 INSERT INTO product(tenant_id,category_id,sku,name,description,structure_type,status,created_by,updated_by,
-                    base_unit,fractional_quantities_enabled,currency_code,parent_id,variant_attributes)
-                VALUES (?,?,?,?,?,?,'DRAFT',?,?,?,?,?,?,CAST(? AS jsonb))
+                    base_unit,fractional_quantities_enabled,currency_code,parent_id,variant_attributes,brand)
+                VALUES (?,?,?,?,?,?,'DRAFT',?,?,?,?,?,?,CAST(? AS jsonb),?)
                 ON CONFLICT DO NOTHING RETURNING
                 """+FIELDS;
         try(var c=source.getConnection();var s=c.prepareStatement(sql)){
@@ -57,6 +57,7 @@ public class JdbcProductStore implements ProductStore {
             s.setString(11,currency);
             s.setObject(12,command.parentId());
             s.setString(13,writeAttributes(command.attributes()));
+            s.setString(14,command.brand());
             Product inserted;
             try(var r=s.executeQuery()){
                 if(!r.next())throw new ProductConflictException("SKU or attribute combination already exists");
@@ -93,14 +94,16 @@ public class JdbcProductStore implements ProductStore {
     }
     @Override public Optional<Product> update(Product p,long expectedVersion,UUID actor){
         String sql="""
-                UPDATE product SET name=?,description=?,category_id=?,base_unit=?,fractional_quantities_enabled=?,
+                UPDATE product SET sku=?,brand=?,name=?,description=?,category_id=?,base_unit=?,fractional_quantities_enabled=?,
                     variant_attributes=CAST(? AS jsonb),version=version+1,updated_by=?,updated_at=clock_timestamp()
-                WHERE tenant_id=? AND product_id=? AND status<>'ARCHIVED' AND version=? RETURNING
+                WHERE tenant_id=? AND product_id=? AND status<>'ARCHIVED' AND version=?
+                    AND (sku IS NOT DISTINCT FROM ? OR (structure_type='SIMPLE' AND status='DRAFT')) RETURNING
                 """+FIELDS;
         try(var c=source.getConnection();var s=c.prepareStatement(sql)){
-            s.setString(1,p.name());s.setString(2,p.description());s.setObject(3,p.categoryId());s.setString(4,p.baseUnit());
-            s.setBoolean(5,p.fractionalQuantitiesEnabled());s.setString(6,writeAttributes(p.attributes()));s.setObject(7,actor);
-            s.setObject(8,p.tenantId());s.setObject(9,p.id());s.setLong(10,expectedVersion);
+            s.setString(1,p.sku());s.setString(2,p.brand());s.setString(3,p.name());s.setString(4,p.description());
+            s.setObject(5,p.categoryId());s.setString(6,p.baseUnit());s.setBoolean(7,p.fractionalQuantitiesEnabled());
+            s.setString(8,writeAttributes(p.attributes()));s.setObject(9,actor);s.setObject(10,p.tenantId());
+            s.setObject(11,p.id());s.setLong(12,expectedVersion);s.setString(13,p.sku());
             Product updated;
             try(var r=s.executeQuery()){
                 if(!r.next()) return Optional.empty();
@@ -109,7 +112,10 @@ public class JdbcProductStore implements ProductStore {
             if(p.type()!=Product.Type.VARIANT) saveSecondaryCategories(c,updated);
             return Optional.of(updated);
         }catch(SQLException e){
-            if ("23505".equals(e.getSQLState())) throw new ProductConflictException("Attribute combination already exists");
+            if ("23505".equals(e.getSQLState())) {
+                if(p.type()==Product.Type.SIMPLE) throw new ProductConflictException("SKU already exists");
+                throw new ProductConflictException("Attribute combination already exists");
+            }
             throw failure(e);
         }
     }
@@ -279,7 +285,7 @@ public class JdbcProductStore implements ProductStore {
                 Product.Status.valueOf(r.getString("status")),r.getLong("version"),r.getObject("created_at",OffsetDateTime.class).toInstant(),
                 r.getObject("updated_at",OffsetDateTime.class).toInstant(),r.getString("base_unit"),r.getBoolean("fractional_quantities_enabled"),
                 Product.Type.valueOf(r.getString("structure_type")),r.getObject("parent_id",UUID.class),readAttributes(r.getString("variant_attributes")),
-                r.getBoolean("published"),r.getBoolean("ever_published"));
+                r.getBoolean("published"),r.getBoolean("ever_published"),List.of(),r.getString("brand"));
     }
 
     private Map<String,String> readAttributes(String json) {

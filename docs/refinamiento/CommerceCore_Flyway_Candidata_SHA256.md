@@ -22,6 +22,32 @@ El preflight verificó los hashes de los 13 activos antiguos, las 13 copias hist
 3. Acordar el mapeo y la conciliación antes del traspaso. Verificar conteos, referencias, permisos, historial de Audit y precisión de tasas y costos. El destino genera su propio `flyway_schema_history`.
 4. Tras aprobación operativa, coordinar la ventana de corte y comprobar el JAR con runtime contra el destino. Conservar la base original y su respaldo para recuperación. DB-003 ensaya el esquema con datos sintéticos temporales.
 
+## Incremento V7 · HU-007
+
+La serie activa en el corte HU-007 contenía V1–V7. V7 corresponde a categorías administrativas. El preflight de HU-008 confirmó los siete hashes de ese corte y los trece históricos. [Evidencia del corte HU-007](plan-ejecucion.md#codex-impl-ep03-001--entrega-administrativa-hu-007).
+
+| Archivo activo | SHA-256 |
+|---|---|
+| `V7__administrative_categories.sql` | `248f41e56ea38e7011e4c6e1e689c2e553ac876f83729d8188e2693fbdcbad1d` |
+
+## Incremento V8 · HU-008
+
+| Archivo activo | SHA-256 |
+|---|---|
+| `V8__simple_product_registration.sql` | `c1675850f5147fa28eba8019cd853215d6ee33c354c3382de97b826d89893002` |
+
+V8 conserva los siete SQL previos y las trece copias históricas. Reutiliza la unicidad de SKU de V3 y añade la validación de formato de SIMPLE y su marca textual temporal.
+
+## HU-010.1 · candidata aislada V9 · 27/11/2026
+
+Este artefacto de prueba no forma parte de `src/main/resources/db/migration` ni de la línea activa. Se carga solo por las pruebas temporales de HU-010.1 desde `src/test/resources/db/hu010-candidate`.
+
+| Archivo candidato | SHA-256 final independiente | Resultado reportado |
+|---|---|---|
+| `V9__typed_catalog_attributes.sql` | `8e9a7cc81278a80ffc15742b0e5e82bdd24732b7960bc5937dda4f2452960a3c` | QA independiente 19/19; siete aplicaciones, trece abortos esperados con V8 preservada y cuatro reejecuciones sin pendientes. |
+
+V8 de entrada se contrastó con el manifiesto vigente: `c1675850f5147fa28eba8019cd853215d6ee33c354c3382de97b826d89893002`. El resultado es evidencia de una candidata en una base temporal, no aprobación de promoción, datos reales, servicios de HU-010.2/.3 o aceptación integral. Las pruebas de este corte no ejecutaron `clean verify` ni Failsafe.
+
 ## Preflight CODEX-IMPL-P1-002-R1
 
 Rama `main`, HEAD `cf76377b7ddbeed55bec938b4c463ce0a1196fca`. Git registró 129 entradas preexistentes en el árbol con `git status --porcelain=v1 -uall`, incluidas las migraciones y pruebas candidatas sin rastrear. Las 13 migraciones activas y sus 13 copias coincidieron con los hashes del [manifiesto P1.1](CommerceCore_P1_1_Linea_Base_Verificacion.md#manifiesto-histórico-sha-256).

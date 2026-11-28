@@ -229,3 +229,96 @@ HU-007 01–04 y EP02-002 definición 07 se contrastaron con V3/V4, los contrato
 | 05 | [Acta EP-03](../refinamiento/CommerceCore_Acta_Refinamiento_EP03_001.md) | Proyección pública independiente pendiente de G. |
 
 Las definiciones 01–04 del alcance administrativo se verificaron con V7, las pruebas HTTP/OIDC, Audit y la regresión acumulada en Java 21. Resultado de Surefire 210/210 y Failsafe 3/3. Se conserva pendiente la aceptación independiente. [Evidencia y comandos](../refinamiento/plan-ejecucion.md#codex-impl-ep03-001--entrega-administrativa-hu-007).
+
+### HU-008 · Preflight administrativo
+
+Las definiciones 06–10 se contrastaron con el alta DRAFT, la clasificación de HU-007, la unicidad de SKU en V3, los permisos de EP02-002 y las rutas monetarias separadas. El inicio de implementación depende de cuatro decisiones sobre el patrón y legado de SKU, la transición a unidad explícita, la marca y los importes iniciales. G conserva la proyección y publicación. Multimedia, atributos configurables, inventario y código de barras conservan sus incrementos. [Contraste y DoR](../refinamiento/plan-ejecucion.md#codex-impl-ep03-002--preflight-de-hu-008).
+
+**DoR aprobado.** PROD-D01 se traza a la definición 07 y al SKU versionado. PROD-D02 y PROD-D03 se trazan a la 06 y a los contratos administrativos. PROD-D04 se traza a las definiciones 09–10 y a los permisos monetarios independientes. La definición 08 conserva su incremento. [Decisiones canónicas](../refinamiento/CommerceCore_Acta_Refinamiento_EP03_001.md).
+
+**Cierre técnico administrativo propuesto.** V8 y el contrato SIMPLE se verificaron mediante migración, HTTP/OpenAPI, concurrencia, fallo real de Audit y pruebas empaquetadas en Java 21. Resultado consolidado 213 casos Surefire y 3 Failsafe aprobados, tras corregir un SKU sintético del fixture de transiciones. La aceptación independiente sigue pendiente. [Resultados y comandos](../refinamiento/plan-ejecucion.md#codex-impl-ep03-002--entrega-administrativa-hu-008).
+
+### HU-010 · Preflight administrativo
+
+Las definiciones 21–31 de EP03-001/002 se contrastaron con V4, la jerarquía V7, el flujo común de transición de productos, Audit y el contrato VARIANT de V3. EP02-002 fija `ATTRIBUTE_READ`, `ATTRIBUTE_CREATE`, `ATTRIBUTE_UPDATE` y `ATTRIBUTE_DELETE` sin privilegios implícitos. El catálogo activo carece de esos códigos. El DoR de V9, las escrituras tipadas y la activación quedan sujetos a la revisión conjunta. G conserva la representación pública, I el aprovisionamiento y HU-021 la evolución de combinaciones. [Matriz por definición](../refinamiento/plan-ejecucion.md#codex-impl-ep03-003--preflight-y-dor-de-hu-010).
+
+**Corte 27/11/2026.** ATTR-D01–D08 cuentan con aprobación funcional y formalización. La compatibilidad se revisó estáticamente y las pruebas de HU-010 quedan previstas. [Reglas aprobadas](../refinamiento/CommerceCore_Acta_Refinamiento_EP03_001.md#hu-010--decisiones-aprobadas-el-27112026) · [Riesgos y dictamen](../refinamiento/plan-ejecucion.md#codex-dor-ep03-003--dictamen-y-gates-de-hu-010).
+
+#### HU-010.1 — evidencia independiente de persistencia aislada
+
+El 27/11/2026 se reportó implementación y revisión independiente de la candidata V9 en PostgreSQL temporal 18.7, JDK 21.0.6. SHA-256 V9 `8e9a7cc81278a80ffc15742b0e5e82bdd24732b7960bc5937dda4f2452960a3c`; V8 preservada `c1675850f5147fa28eba8019cd853215d6ee33c354c3382de97b826d89893002`. QA ejecutó 19/19 casos (Maven exit 0); la corrida focal de implementación registró 54/54, y cobertura única consolidada fue 56 (19 candidatas + 37 pruebas regresivas distintas). Siete aplicaciones candidatas, trece abortos de incompatibilidad y cuatro reejecuciones idempotentes se reportaron con V8 intacta. Dictamen QA FAVORABLE para persistencia aislada. No representa prueba de endpoints, servicios de dominio, activación, operación con datos reales ni aceptación independiente integral. [Informe técnico y límites](../refinamiento/CommerceCore_Diseno_Tecnico_HU010.md#codex-impl-ep03-003--cierre-técnico-hu-0101) · [Comandos y resultados](../refinamiento/plan-ejecucion.md#codex-impl-ep03-003--hu-0101-verificación-técnica).
+
+| Criterio | Evidencia de HU-010.1 | Estado | Pendiente posterior |
+|---|---|---|---|
+| CA-HU010-01 | Instalación, actualización, mapeos sintéticos, aborto y validación de Flyway en temporal. | VERIFIED_IN_SCOPE | Diagnóstico y mapeos operativos. |
+| CA-HU010-02 | FK de pertenencia por tenant y atributo y discriminante de producto. | VERIFIED_IN_SCOPE | Contrato de lectura operativa. |
+| CA-HU010-03 | Identidad, unicidad, defaults y protección de código/tipo en SQL. | PARTIALLY_VERIFIED | HTTP y Audit de definición. |
+| CA-HU010-04 | Siete tipos y validación exacta fuera del cast. | PARTIALLY_VERIFIED | API, OpenAPI y binding Java. |
+| CA-HU010-05 | Selecciones, pertenencia, duplicados, inactivación y baja en SQL. | PARTIALLY_VERIFIED | Contrato y edición funcional. |
+| CA-HU010-06 | Protección de opciones usadas en revisiones y archivo V4. | PARTIALLY_VERIFIED | Permiso efectivo del recorrido HTTP. |
+| CA-HU010-07 | Conciliación de herencia en la migración. | PARTIALLY_VERIFIED | Resolución efectiva en el dominio. |
+| CA-HU010-08 | Sin integración de transiciones en el subhito. | DEFERRED_TO_HU010_3 | Guardas individual y masiva. |
+| CA-HU010-09 | Historia física de valores y asociaciones. | PARTIALLY_VERIFIED | Reclasificación y pérdida de aplicabilidad en una transacción funcional. |
+| CA-HU010-10 | Lock y CAS físicos. | PARTIALLY_VERIFIED | Cambio de requisito, categoría y estado con validación funcional. |
+| CA-HU010-11 | Baja, protección de dependencias e historial en SQL. | PARTIALLY_VERIFIED | Reactivación y guardas de ACTIVE. |
+| CA-HU010-12 | Indicadores y CHECK de visibilidad en la candidata. | PARTIALLY_VERIFIED | Contrato administrativo y separación pública en G. |
+| CA-HU010-13 | Catálogo, ACL, ausencia de grants automáticos y TENANT_ADMIN. | PARTIALLY_VERIFIED | Permisos efectivos de los recorridos nuevos en .2 y coordinación transversal. |
+| CA-HU010-14 | CAS y retirada mediante rutinas. | PARTIALLY_VERIFIED | Omisión frente a retirada en PATCH y guardas. |
+| CA-HU010-15 | Audit funcional queda fuera de .1. | DEFERRED_TO_HU010_2 | Eventos y rollback funcional, incluido lote en .3. |
+| CA-HU010-16 | Regresión focal de serie activa, histórico y VARIANT. | PARTIALLY_VERIFIED | Regresión integral, Failsafe y JAR en .3. |
+
+Los defectos QA encontrados durante el desarrollo (SQLSTATE `42601`; expectativa de fixture `23503` frente a `23001`; brechas de CAS, ACL por columna y diagnóstico sanitizado) se corrigieron antes de la repetición independiente favorable. No quedan presentados como defectos abiertos. Estado del subhito: **persistencia HU-010.1 verificada técnicamente en aislado; historia HU-010 no cerrada**.
+
+#### Criterios HU-010
+
+La tabla siguiente conserva las especificaciones de prueba. El estado de ejecución de HU-010.1 figura en la matriz de evidencia anterior. Toda verificación SQL usa PostgreSQL temporal. Las mutaciones HTTP se verifican con permisos explícitos, runtime y dos tenants cuando corresponda. Se comprueba la conservación de filas, versiones y auditorías exitosas tras cada rechazo. Los identificadores CA-HU010 se limitan a estos criterios y no renumeran reglas ni historias.
+
+| Criterio | Decisión y regla | Escenario positivo | Escenario negativo | Aislamiento, autorización y concurrencia | Evidencia futura y subhito |
+|---|---|---|---|---|---|
+| CA-HU010-01 | D01 · 21–24, 26, 29 · migración compatible | Migrar TEXT, BOOLEAN y DATE válidos y NUMBER/OPTION con mapeo autorizado, conservando UUID, valores y vínculos. | Datos incompatibles, duplicados por tenant, ausencia de mapeo necesario y ACTIVE incompatible abortan V9. | Migrador separado de runtime. Identificar tenant y fila. Sin correcciones parciales. | Flyway limpio y V8→V9, comparación antes/después y rollback SQL · HU-010.1. |
+| CA-HU010-02 | D01 · 21, 24, 26 · integridad referencial | Asociar productos, categorías, atributos y opciones del mismo tenant. Definición sin categoría se conserva sin aplicabilidad. | Rechazar FK cruzadas y una opción de otro atributo del mismo tenant. | Restricciones físicas probadas como runtime. Sin acceso a datos ajenos. | Casos directos de FK y diagnóstico · HU-010.1. |
+| CA-HU010-03 | D02 · 22, 28–30 · alta e identidad | Mismo código en empresas diferentes y nombres repetidos admitidos. Alta ACTIVE, versión 0, interna, filtro apagado. | Rechazar código inválido, duplicado del mismo tenant, reutilización tras baja, orden negativo y edición de código o tipo aun sin datos. | ATTRIBUTE_CREATE/UPDATE separados. Dos altas concurrentes del mismo código dejan una fila. | Persistencia y HTTP con versión y Audit · HU-010.1 y .2. |
+| CA-HU010-04 | D03 · 23 · siete tipos y unidad | Persistir los siete tipos, incluidos Long límite y decimal `999999999999.999999` como cadenas en REST. | Rechazar desbordamiento, más de seis decimales, NaN, infinito, texto vacío, fecha inválida, tipo incompatible y unidad en BOOLEAN. | PRODUCT_UPDATE sobre producto propio. El rechazo conserva versión y valor. | Límites SQL/Java, HTTP y OpenAPI de cadenas y UUID · HU-010.1 y .2. |
+| CA-HU010-05 | D04 · 26, 28–29 · opciones | Usar opción del atributo, conservar una referencia inactiva, editar etiqueta y retirar selección con conjunto vacío. | Rechazar opción ajena, inexistente, duplicada, inactiva al asignar o reseleccionar y etiqueta repetida por caso. | Estado y pertenencia revalidados con el lock. Alternar escritura de opción y asignación. | HTTP/SQL y snapshots de opciones y valores · HU-010.2. |
+| CA-HU010-06 | D04, D07 · 28–29 · baja de opción | Baja lógica de opción nunca usada con ATTRIBUTE_DELETE. | Rechazar baja de opción vigente o usada históricamente tras retirar la última selección. | Evidencia de uso y baja coordinadas en la misma transacción por tenant. | FK, historial y dos transacciones independientes · HU-010.1 y .2. |
+| CA-HU010-07 | D05 · 24–25 · herencia | Nivel 1 obligatorio, nivel 2 opcional y producto en nivel 3. Duplicados por distintas rutas producen una entrada obligatoria. Secundaria aporta opcional. | Hija o secundaria no reducen ni elevan indebidamente la obligación. Eliminadas salen del cálculo y ajenas se rechazan. | ATTRIBUTE_UPDATE para asociaciones y PRODUCT_READ para características. Clasificación existente inactiva conserva reglas. | Casos de resolución por UUID, matriz principal/secundaria y dos tenants · HU-010.2. |
+| CA-HU010-08 | D06 · 25 · activación | Guardar DRAFT/INACTIVE incompleto. Activar con valores completos en ambos recorridos y reactivar tras completar. | Activación o reactivación incompleta, incluido un elemento de un lote, revierte estados, versiones y Audit del conjunto. | PRODUCT_STATUS_UPDATE, tenant activo y autorización antes/después de lock. | HTTP individual/masivo y persistencia atómica · HU-010.3. |
+| CA-HU010-09 | D06, D07 · 24–25, 29 · reclasificación | Cambiar categoría y completar valores juntos. Conservación histórica de valores que pierdan alcance. | Rechazar reclasificación principal o secundaria, o retirada de valor, si deja un ACTIVE incumpliendo. Un valor histórico no se restaura ni completa una obligación. | PRODUCT_UPDATE y CAS de producto. Lock y resultado final compartidos. | HTTP/SQL de reubicación, reasignación y rollback · HU-010.2 y .3. |
+| CA-HU010-10 | D06 · 24–25 · cambios de requisitos | Agregar opcional, completar valores y pasar a obligatorio. Trasladar subárbol comprobando activos afectados. | Aumento de obligatoriedad, traslado, retirada de asociación o reactivación que provoque incumplimiento se rechaza íntegramente. | ATTRIBUTE_UPDATE o CATEGORY_UPDATE según operación. Dos transacciones prueban activación frente a cambio de requisito. | PostgreSQL con contención observada y resultado final coherente · HU-010.3. |
+| CA-HU010-11 | D07 · 28–29 · estado y dependencias | Inactivar conserva valores y referencias vigentes. Baja lógica permitida con referencias exclusivamente históricas, de archivados o categorías eliminadas. | Impedir asignación nueva a inactivo, reactivación incompatible, baja con vínculos vigentes y reversión de DELETED. | ATTRIBUTE_UPDATE/DELETE. Evaluación de dependencias tras lock, preservando efectos de CAT-D04. | Historial comprobable y ausencia de cascada destructiva · HU-010.1 a .3. |
+| CA-HU010-12 | D02, D07 · 30 · visibilidad | Alta interna sin filtro. Guardar una configuración de atributo público con filtro. | Rechazar habilitar filtro público para atributo interno y cualquier propagación automática al catálogo público. | ATTRIBUTE_CREATE/UPDATE. Aplicación del filtro y PENDIENTE_PUBLICACION corresponden a G. | Metadata administrativa y regresión de separación pública · HU-010.2 y .3. |
+| CA-HU010-13 | D08 · 21, 26, 31 · autorización | Concesión explícita permite la operación exacta. PRODUCT_READ consulta características y PRODUCT_UPDATE elige opciones existentes. | Sin permiso específico se deniega. PRODUCT_UPDATE no administra definiciones u opciones; TENANT_ADMIN y plataforma no reciben capacidades comerciales implícitas. | Comparar plantillas y 3 permisos protegidos. Probar otro tenant y revocación durante espera. | ACL, RBAC, OIDC y pruebas de contrato · HU-010.1 a .3. |
+| CA-HU010-14 | D08 · 31 · versión y semántica de PATCH | Omitir conserva valores, retirada explícita válida los retira y cambios de definición incrementan su versión sin actualizar masivamente productos. | Una edición obsoleta de producto u opción se rechaza. Retirar un obligatorio de ACTIVE revierte. | CAS de ambos agregados y lock común. Verificar dos escrituras sobre una versión. | OpenAPI, SQL y transacciones independientes · HU-010.2 y .3. |
+| CA-HU010-15 | D08 · 21, 28–29, 31 · auditoría | Registrar antes/después, actor, tenant, acción y correlación de definición, opción, asociación, valor y estado. | Fallo PostgreSQL en Audit revierte negocio e historia, también un fallo posterior en lote. | Audit transaccional y alcance tenant. Los rechazos carecen de eventos exitosos residuales. | Pruebas con runtime y fallo SQL real · HU-010.2 y .3. |
+| CA-HU010-16 | D01, D03, D08 · 27 · regresión | Mantener alta de producto, SKU/unidad HU-008, jerarquía y baja HU-007, contrato VARIANT y unicidad vigente. | Una regresión HTTP, de esquema, seguridad o combinaciones bloquea el DoD. | Comparar histórico, V8 y futura V9 en temporal. Conservar los 216 casos anteriores y separar nuevos. | Regresión Java 21 Surefire/Failsafe y JAR temporal · HU-010.3. |
+
+**Antecedente de diseño físico · 27/11/2026.** La propuesta enlaza CA-HU010-01–16 con V9, historial y presencia efectiva, FK compuestas, restricciones de runtime, escritores y corte coordinado. `qa_concurrency` revisó el diseño en modo de solo lectura. Resultado `DESIGN_READY_WITH_CONDITIONS`; las verificaciones siguen previstas y HU-010.1 espera aprobación y autorización. [Cobertura y casos adicionales](../refinamiento/CommerceCore_Diseno_Tecnico_HU010.md#8-verificación-prevista) · [Revisión independiente](../refinamiento/CommerceCore_Diseno_Tecnico_HU010.md#10-revisión-independiente-y-resolución).
+
+**Autorización de HU-010.1 · 27/11/2026.** A1–A4 y precisiones aprobadas para candidata aislada. CA-HU010-01–16 conservan la verificación por evidencia; la autorización no habilita HU-010.2/.3, mapeos operativos, promoción ni entrada en servicio. [Gate 0](../refinamiento/plan-ejecucion.md#codex-impl-ep03-003--gate-0-de-hu-0101).
+
+### CODEX-IMPL-EP03-003 — HU-010.2 · Gate 0
+
+Ratificación ATTR-D01–D08/A1–A4, aceptación del cierre técnico .1 y autorización aislada de .2; OBS-001–006 aceptadas como observaciones. Exclusiones vigentes: .3, producción/datos persistentes, promoción, commits, push y despliegues. Corte y evidencia completa en [plan persistente](../refinamiento/plan-ejecucion.md#codex-impl-ep03-003--gate-0-hu-0102) y [diseño técnico](../refinamiento/CommerceCore_Diseno_Tecnico_HU010.md#codex-impl-ep03-003--gate-0-hu-0102).
+
+| CA-HU010 | Estado tras evidencia de .1 y Gate 0 de .2 | Trazabilidad para siguiente gate |
+|---|---|---|
+| 01 | VERIFIED_IN_SCOPE para escenarios temporales de migración; no datos operativos | Mapeos/diagnóstico operativo no autorizado. |
+| 02 | VERIFIED_IN_SCOPE para restricciones físicas cubiertas | Lectura operativa/tenant scope pendiente. |
+| 03 | PARTIALLY_VERIFIED | HTTP, Audit y concurrencia del agregado. |
+| 04 | PARTIALLY_VERIFIED | API, OpenAPI y binding Java pendientes. |
+| 05 | PARTIALLY_VERIFIED | Contrato y edición funcional pendientes. |
+| 06 | PARTIALLY_VERIFIED | Permisos efectivos del recorrido pendiente. |
+| 07 | PARTIALLY_VERIFIED | Resolución de herencia en dominio pendiente. |
+| 08 | DEFERRED_TO_HU010_3 | Guardas individual/masiva fuera de .2. |
+| 09 | PARTIALLY_VERIFIED | Operación con reclasificación corresponde a integración futura; no diseñar segundo bump. |
+| 10 | PARTIALLY_VERIFIED | Transacciones funcionales y contención pendientes. |
+| 11 | PARTIALLY_VERIFIED | Reactivación y guardas pendientes. |
+| 12 | PARTIALLY_VERIFIED | Contrato administrativo; proyección pública sigue en G. |
+| 13 | PARTIALLY_VERIFIED | RBAC/API con tenant y revocación pendientes. |
+| 14 | PARTIALLY_VERIFIED | Semántica de PATCH/versión pendiente, bloqueada por OBS-001 en lote. |
+| 15 | DEFERRED_TO_HU010_2 | Audit funcional; rollback real todavía no probado. |
+| 16 | PARTIALLY_VERIFIED | Regresión integral/Failsafe/JAR no ejecutados en este corte. |
+
+**Evidencia nueva, acotada:** prueba focal `Hu010CandidateTest#finiteExactTypedValuesAndPhysicalGuards+valueWritersShareCatalogLockAndUsePostLockTime`, salida 0, 2/2, cero fallos/errores/omisiones; dos bases desechables con V1–V8 más V9 candidata y escrituras con rol temporal por firma. Acredita rollback SQL de valor, no rollback por fallo real de Audit; tampoco acredita batch, API/RBAC ni regresión nueva. Se conserva separada de resultados anteriores 19/19, 56 únicos y 216 históricos.
+
+**Defectos/riesgos y decisión pendiente:** OBS-001 alto bloqueante porque la rutina V9 acepta un único `p_id` y cada éxito incrementa CAS; dos valores encadenados consumen dos versiones aun en una JTA. OBS-004 alto bloqueante porque V9 agrupa bajo `P0001` y mensaje idéntico varias causas. OBS-003 mantiene pendiente el JSON tipado, PATCH y OpenAPI. OBS-002, OBS-005 y OBS-006 requieren evidencia dinámica. El detalle y las propuestas están en el diseño técnico. Dictamen `HU010_2_BLOCKED`; gates 1–5 sin iniciar. Sin aceptar QA independiente ni declarar HU-010 completa.

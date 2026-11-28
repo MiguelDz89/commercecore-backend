@@ -63,7 +63,10 @@ public class ProductAdministrationService implements ProductAdministration {
     @Override @Transactional public Product update(UUID tenant,UUID id,ProductPatch patch){
         authorize(tenant,"PRODUCT_UPDATE");
         Objects.requireNonNull(patch,"patch");
-        if(patch.version()<0 || (!patch.namePresent() && !patch.descriptionPresent() && !patch.categoryPresent() && patch.baseUnit()==null && patch.fractionalQuantitiesEnabled()==null && patch.attributes()==null && patch.secondaryCategoryIds()==null))throw new IllegalArgumentException("Invalid product change");
+        if(patch.version()<0 || (!patch.namePresent() && !patch.descriptionPresent() && !patch.categoryPresent()
+                && patch.baseUnit()==null && patch.fractionalQuantitiesEnabled()==null && patch.attributes()==null
+                && patch.secondaryCategoryIds()==null && patch.sku()==null && !patch.brandPresent()))
+            throw new IllegalArgumentException("Invalid product change");
         require(tenant,id);
         if(patch.categoryPresent())requireCategory(tenant,patch.categoryId());
         categories.lockHierarchy(tenant);
@@ -71,6 +74,13 @@ public class ProductAdministrationService implements ProductAdministration {
         Product old=require(tenant,id);
         if(old.status()==Product.Status.ARCHIVED)throw new ProductConflictException("Product archived");
         if(old.version()!=patch.version())throw new ProductConflictException("Product version conflict");
+        if(old.type()!=Product.Type.SIMPLE && (patch.sku()!=null || patch.brandPresent()))
+            throw new IllegalArgumentException("SKU changes and brand require a simple product");
+        String sku=old.sku();
+        if(patch.sku()!=null) {
+            if(old.status()!=Product.Status.DRAFT) throw new ProductConflictException("SKU changes require DRAFT");
+            sku=Product.normalizeSimpleSku(patch.sku());
+        }
         UUID category=patch.categoryPresent()?patch.categoryId():old.categoryId();
         if(patch.categoryPresent() && (old.type()==Product.Type.VARIANT || !category.equals(old.categoryId())))
             activeCategory(tenant,category);
@@ -90,10 +100,10 @@ public class ProductAdministrationService implements ProductAdministration {
             throw new ProductConflictException("Fractional price tiers must be corrected first");
         if (patch.attributes()!=null && old.type()!=Product.Type.VARIANT)
             throw new IllegalArgumentException("Attributes require a variant");
-        Product desired=new Product(old.id(),old.tenantId(),category,old.sku(),patch.namePresent()?patch.name():old.name(),
+        Product desired=new Product(old.id(),old.tenantId(),category,sku,patch.namePresent()?patch.name():old.name(),
                 patch.descriptionPresent()?patch.description():old.description(),old.status(),old.version(),old.createdAt(),
                 old.updatedAt(),baseUnit,fractional,old.type(),old.parentId(),patch.attributes()==null?old.attributes():patch.attributes(),
-                old.published(),old.everPublished(),secondary);
+                old.published(),old.everPublished(),secondary,patch.brandPresent()?patch.brand():old.brand());
         Product updated=store.update(desired,patch.version(),actor).orElseThrow(() -> new ProductConflictException("Product version conflict"));
         audit.record(new ProductAuditEvent(tenant,actor,id,ProductAuditEvent.Action.UPDATED,snapshot(old),snapshot(updated)));
         return updated;
@@ -261,6 +271,6 @@ public class ProductAdministrationService implements ProductAdministration {
     }
     private Product require(UUID tenant,UUID id){return store.find(tenant,Objects.requireNonNull(id,"id")).orElseThrow(ProductAdministrationService::denied);}
     private static ProductAuditEvent.Snapshot snapshot(Product p){return new ProductAuditEvent.Snapshot(p.categoryId(),p.sku(),p.name(),
-            p.description(),p.status().name(),p.version(),p.baseUnit(),p.fractionalQuantitiesEnabled(),p.type().name(),p.parentId(),p.attributes(),p.secondaryCategoryIds());}
+            p.description(),p.status().name(),p.version(),p.baseUnit(),p.fractionalQuantitiesEnabled(),p.type().name(),p.parentId(),p.attributes(),p.secondaryCategoryIds(),p.brand());}
     private static SecurityException denied(){return new SecurityException("Product unavailable");}
 }

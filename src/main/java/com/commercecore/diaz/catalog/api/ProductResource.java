@@ -59,9 +59,12 @@ public class ProductResource {
     public Response create(@PathParam("tenantId") String tenant,@NotNull @Valid CreateProductRequest body){
         var attributes=new HashMap<String,String>();
         if (body.attributes()!=null) body.attributes().forEach((key,value)->attributes.put(key,attribute(value)));
-        var command=new CreateProduct(body.categoryId(),body.sku(),body.name(),body.description(),
-                body.baseUnit()==null?Product.DEFAULT_BASE_UNIT:body.baseUnit(),body.fractionalQuantitiesEnabled(),
-                body.type()==null?Product.Type.SIMPLE:body.type(),body.parentId(),attributes,body.secondaryCategoryIds());
+        Product.Type type=body.type()==null?Product.Type.SIMPLE:body.type();
+        String unit=body.baseUnit();
+        if(unit==null && type!=Product.Type.SIMPLE) unit=Product.DEFAULT_BASE_UNIT;
+        if(type!=Product.Type.SIMPLE && body.brand()!=null) throw new IllegalArgumentException("Brand requires a simple product");
+        var command=new CreateProduct(body.categoryId(),body.skuValue(type),body.name(),body.description(),
+                unit,body.fractionalQuantitiesEnabled(),type,body.parentId(),attributes,body.secondaryCategoryIds(),body.brandValue());
         return Response.status(201).entity(ProductResponse.from(products.create(id(tenant),command))).build();
     }
     @GET @Operation(summary="Buscar productos o variantes; PRODUCT_READ")
@@ -85,14 +88,15 @@ public class ProductResource {
     @APIResponse(responseCode="200",description="Producto actualizado",content=@Content(schema=@Schema(implementation=ProductResponse.class)))
     public ProductResponse update(@PathParam("tenantId") String tenant,@PathParam("productId") String product,JsonNode body){
         if(body==null || !body.isObject())throw new IllegalArgumentException("Invalid request");
-        var allowed=Set.of("version","name","description","categoryId","baseUnit","fractionalQuantitiesEnabled","attributes","secondaryCategoryIds");body.fieldNames().forEachRemaining(f->{if(!allowed.contains(f))throw new IllegalArgumentException("Unknown field");});
+        var allowed=Set.of("version","name","description","categoryId","baseUnit","fractionalQuantitiesEnabled","attributes","secondaryCategoryIds","sku","brand");body.fieldNames().forEachRemaining(f->{if(!allowed.contains(f))throw new IllegalArgumentException("Unknown field");});
         JsonNode v=body.get("version");if(v==null || !v.isIntegralNumber() || !v.canConvertToLong() || v.longValue()<0)throw new IllegalArgumentException("Invalid version");
         String name=text(body,"name",false),description=text(body,"description",true),category=text(body,"categoryId",false);
         JsonNode fractional=body.get("fractionalQuantitiesEnabled");
         if(fractional!=null && !fractional.isBoolean())throw new IllegalArgumentException("Invalid fractional quantity setting");
         return ProductResponse.from(products.update(id(tenant),id(product),new ProductPatch(v.longValue(),body.has("name"),name,
                 body.has("description"),description,body.has("categoryId"),category==null?null:id(category),
-                text(body,"baseUnit",false),fractional==null?null:fractional.booleanValue(),attributes(body.get("attributes")),secondaryCategories(body.get("secondaryCategoryIds")))));
+                text(body,"baseUnit",false),fractional==null?null:fractional.booleanValue(),attributes(body.get("attributes")),
+                secondaryCategories(body.get("secondaryCategoryIds")),text(body,"sku",false),body.has("brand"),text(body,"brand",true))));
     }
     private static List<UUID> secondaryCategories(JsonNode value) {
         if(value==null) return null;

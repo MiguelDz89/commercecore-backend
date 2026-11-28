@@ -16,6 +16,13 @@ La definición 05 queda para G y la gestión de atributos vinculados para HU-010
 
 06. Obligatorios: SKU, nombre comercial, categoría principal y unidad de medida base. Opcionales: categorías secundarias, descripción, marca, precio de compra, precio de lista, imágenes y atributos adicionales. 07. SKU alfanumérico con guiones opcionales, sin espacios ni caracteres especiales no autorizados, normalizado a mayúsculas, único por tenant y editable solo en DRAFT. Los guiones forman parte del identificador: CASCO001 y CASCO-001 son distintos; CASCO-001 y casco-001 equivalen. No reutilizar SKU archivados; se permiten nombres comerciales iguales. 08. Código de barras independiente del SKU, pendiente de otro incremento sin declararlo fuera del MVP. 09. Registro inicial DRAFT, sin publicación ni existencias; se admite no tener precio y el catálogo puede indicar «Consultar precio». 10. Edición general, precios de venta, costos, estados y publicación requieren permisos separados. Encargados de ventas consultan precios de venta sin acceso a costos o márgenes. Supervisor y Encargado de ventas pueden ser roles personalizados sin privilegios implícitos. Cambios que afectan información pública generan PENDIENTE_PUBLICACION; cambios exclusivamente internos como costos no la generan por sí mismos. Se conservan restricciones de unidad, inmutabilidad de archivados y control de tipos; conversión de tipos corresponde a EP-04.
 
+**Aprobación de entrada de HU-008.** El Líder Técnico aprobó PROD-D01–D04.
+
+- **PROD-D01** exige SKU ASCII de 1–80 caracteres, validado antes de normalizar con `Locale.ROOT`. El patrón normalizado es `[A-Z0-9]+(?:-[A-Z0-9]+)*`. Solo SIMPLE en DRAFT admite cambio con `PRODUCT_UPDATE`, versión y Audit. El SKU anterior se libera cuando deja de estar reservado y los SKU archivados se mantienen reservados. V8 conserva existencias compatibles, incluidas minúsculas, y diagnostica y rechaza incompatibles sin regularización automática.
+- **PROD-D02** exige `baseUnit` explícita en toda alta SIMPLE, incluido el tipo implícito. El cliente envía `UNIT` cuando corresponda. Se preservan las unidades históricas, los contratos de otros tipos y las restricciones de cambio por historial comercial o fraccionamiento.
+- **PROD-D03** incorpora `brand` temporal, texto nullable de hasta 160 caracteres en SIMPLE. Se recorta, preserva mayúsculas y tildes, rechaza vacío, admite repetición y permite limpiar con `null`. Se incluye en la API administrativa y Audit. La evolución independiente a BRAND se registra en [DIF-008](CommerceCore_Backlog_Decisiones_Diferidas.md#dif-008--administración-de-marcas).
+- **PROD-D04** mantiene el alta DRAFT con precio y costo ausentes, diferenciados del cero configurado. Las escrituras posteriores usan los permisos monetarios independientes. Los importes quedan fuera del alta y PATCH generales y la activación no exige precio o costo por sí mismos. «Consultar precio» corresponde a G.
+
 ## HU-009 — Consulta, actualización y estados, bloque 11–20
 
 El bloque 11–20 está aprobado funcionalmente. Se dispone del siguiente contenido confirmado, sin atribuir arbitrariamente cada regla a un numeral: `PRODUCT_READ` permite listar, buscar, filtrar y consultar detalle administrativo; las autorizaciones de edición general, precios, costos, estado y publicación son independientes; rige la matriz DF-030; ARCHIVED es terminal y constituye eliminación lógica; el PATCH ordinario no elude transiciones ni publicación; auditoría, aislamiento por empresa y atomicidad de lotes se conservan; el backend omite datos restringidos para usuarios no autorizados.
@@ -41,6 +48,95 @@ Las definiciones individuales fueron recuperadas mediante CODEX-REF-EP03-002:
 Complemento EP03-002: 22. Código interno único por tenant, nombre, tipo, estado, indicador de publicación e indicador de filtro son obligatorios; descripción y orden son opcionales. 23. Los atributos numéricos pueden asociarse a unidades de medida. 24–25. Un atributo puede asociarse a varias categorías; la obligatoriedad se define por asociación atributo-categoría. Las categorías secundarias aportan atributos opcionales sin nuevas obligaciones automáticas. 28. Con valores existentes se permiten cambios de nombre, descripción y orden, no el cambio directo de tipo ni eliminar opciones utilizadas ni alterar automáticamente valores históricos; un cambio incompatible requiere nuevo atributo y reasignación controlada. 29. Activo, inactivo y eliminado lógicamente; no eliminar con asociaciones o valores vigentes. 30. Nuevos atributos internos por defecto; solo un atributo público puede ser filtro público. Los valores públicos pasan a tablas de publicación mediante operación autorizada; editarlos genera PENDIENTE_PUBLICACION.
 
 La matriz de plantillas y permisos de categorías y atributos ya aprobada se conserva en el [acta EP02-002](CommerceCore_Acta_Refinamiento_EP02_002.md). Los nombres funcionales `CATEGORY_READ/CREATE/UPDATE/DELETE` y `ATTRIBUTE_READ/CREATE/UPDATE/DELETE` requieren contraste con la nomenclatura efectivamente implementada. Publicación conserva `PRODUCT_PUBLISH`, `PRODUCT_UNPUBLISH` y `PRODUCT_REPUBLISH` independientes.
+
+### HU-010 — Decisiones aprobadas el 27/11/2026
+
+El responsable de CommerceCore aprobó **ATTR-D01–ATTR-D08** el 27/11/2026. Estas precisiones prevalecen en HU-010. El tipo queda inmutable desde el alta, la obligatoriedad se valida en toda mutación que afecte a activos y la baja depende de la vigencia de las referencias. Las formulaciones anteriores quedan como antecedente. La autorización de este corte es documental. [DoR y gates](plan-ejecucion.md#codex-dor-ep03-003--dictamen-y-gates-de-hu-010).
+
+#### ATTR-D01 — Persistencia y legado · 21–24, 26, 29
+
+Valores tipados relacionales, con claves compuestas por tenant entre definiciones, opciones, asociaciones, categorías, productos y valores. Preservar UUID y referencias históricas. Opciones y selecciones múltiples tienen relaciones propias. Se permiten definiciones sin categorías, que quedan sin aplicabilidad automática. JSONB queda como legado, fuera del almacenamiento principal de nuevos valores.
+
+| Legado V4 | Regla para la futura V9 |
+|---|---|
+| TEXT, BOOLEAN, DATE | Migrar únicamente valores compatibles. |
+| NUMBER | Mapeo autorizado a INTEGER o DECIMAL, sin inferirlo de los valores. |
+| OPTION | Mapeo autorizado a SINGLE_SELECT o MULTI_SELECT, con referencias verificables. |
+| Definición sin categoría con valores u obligatoriedad | Exigir mapeo autorizado cuando el alcance sea ambiguo. |
+| JSONB incompatible, código duplicado por tenant o ACTIVE incompatible | Abortar con diagnóstico identificable y revertir. |
+| UUID, vínculos e historial | Preservar datos compatibles. Las migraciones previas se conservan. |
+
+La transición verifica la invariante de ACTIVE y preserva el contrato VARIANT de ATTR-D08. Toda incompatibilidad exige revisión explícita, sin corrección, transformación o descarte silenciosos.
+
+#### ATTR-D02 — Identidad y alta · 22, 28–30
+
+UUID estable. Código obligatorio ASCII en minúsculas, máximo 80 caracteres, único por tenant, inmutable y reservado tras baja. Reusar el patrón vigente de variantes `[a-z][a-z0-9_-]{0,79}`. Nombre obligatorio, máximo 140 caracteres, editable y repetible. Descripción opcional y orden opcional entero no negativo. Alta ACTIVE, versión 0, visibilidad pública false y filtro false. Tipo inmutable desde el alta, incluso sin valores. La conversión de tipos queda fuera de HU-010. El filtro público requiere visibilidad pública y su aplicación corresponde a G.
+
+#### ATTR-D03 — Tipos y precisión · 23
+
+| Tipo | Java | PostgreSQL y contrato |
+|---|---|---|
+| TEXT | String | VARCHAR(2000), valor efectivo no vacío. |
+| INTEGER | Long | BIGINT con signo. API como cadena numérica exacta. |
+| DECIMAL | BigDecimal | NUMERIC(18,6), hasta 12 dígitos enteros y 6 decimales. API como cadena numérica exacta. |
+| BOOLEAN | Boolean | BOOLEAN. |
+| DATE | LocalDate | DATE, con rechazo de fechas inválidas. |
+| SINGLE_SELECT | UUID | Referencia a opción mediante UUID. |
+| MULTI_SELECT | Set de UUID | Relación independiente mediante UUID. |
+
+Unidad opcional solo para INTEGER y DECIMAL, sin conversión automática. Validar rangos y escala antes del bind y rechazar NaN, infinitos, redondeos y pérdida silenciosa de precisión. Las cadenas numéricas preservan exactitud en JavaScript/Angular. El mapa textual de combinaciones VARIANT conserva su contrato.
+
+#### ATTR-D04 — Opciones · 26, 28–29
+
+UUID estable e inmutable. Etiqueta obligatoria y editable, recortada y de hasta 140 caracteres, única por atributo sin distinguir mayúsculas y con distinción de tildes. Orden opcional y alta ACTIVE. Se permite editar etiqueta y orden, inactivar y reactivar con o sin usos previos. La baja lógica exige que la opción nunca se haya utilizado. Conservar la evidencia de uso tras retirar una selección. Una opción inactiva se conserva en asignaciones existentes y queda vedada para nuevas asignaciones y para reselecciones después de retirarla. La selección múltiple es un conjunto sin duplicados ni orden funcional. Un conjunto vacío retira el valor.
+
+#### ATTR-D05 — Herencia · 24–25
+
+Combinar categoría principal, secundarias y sus respectivos ascendientes por `attribute_id`, con una sola entrada efectiva. La obligatoriedad se acumula por la línea principal y una hija no puede reducirla. Las secundarias y sus ascendientes aportan solo opcionales. Para clasificaciones existentes, las categorías inactivas conservan reglas y las eliminadas conservan referencias y quedan fuera del cálculo.
+
+| Línea principal efectiva | Línea secundaria | Resultado |
+|---|---|---|
+| Obligatoria | Opcional | Obligatoria |
+| Opcional | Obligatoria en su asociación | Opcional |
+| Sin asociación | Obligatoria en su asociación | Opcional |
+| Obligatoria | Sin asociación | Obligatoria |
+
+Si el nivel 1 exige material, el nivel 2 lo deja opcional y el producto se clasifica en el nivel 3, material sigue obligatorio. Si dos secundarias también lo aportan, aparece una sola vez. Si solo lo aporta un ascendiente de secundaria, queda opcional.
+
+#### ATTR-D06 — Integridad de activos · 25
+
+Todo ACTIVE satisface los obligatorios efectivos. DRAFT e INACTIVE pueden guardarse incompletos. Rechazar activaciones y reactivaciones incompletas, retirada de un valor obligatorio de un activo y cualquier cambio que deje un activo incompleto. Reclasificar y completar juntos está permitido. Evaluar el resultado de activación individual y masiva, cambios y retiradas de asociaciones, cambios de obligatoriedad, reclasificación principal y secundaria, traslados de categorías, reactivación de definiciones y actualización o retirada de valores. Tras el advisory lock de Catalog, validar todos los afectados en la misma transacción y revertir integralmente ante error. Para incorporar un obligatorio, crear la definición, asociarla como opcional, completar valores, marcarla obligatoria y validar los activos afectados. La regularización masiva y la desactivación automática quedan fuera del alcance.
+
+#### ATTR-D07 — Ciclo de vida e historia · 28–30
+
+Distinguir estado, aplicabilidad, vigencia e historia. Estados ACTIVE, INACTIVE y DELETED, con DELETED terminal. Inactivar impide nuevas asignaciones y obligaciones, conserva los valores y mantiene vigentes las referencias para controlar la baja. Reactivar exige validar los activos. Un valor que pierde aplicabilidad permanece en el historial, sale de las características vigentes y deja de satisfacer obligatorios. Si vuelve a ser aplicable, se reasigna explícitamente con la definición y opciones vigentes.
+
+| Dependencia | Permite baja lógica |
+|---|---|
+| Asociación a categoría no eliminada | No |
+| Valor vigente de producto no archivado | No |
+| Valor exclusivamente histórico | Sí |
+| Referencia exclusiva de producto archivado | Sí |
+| Asociación histórica a categoría eliminada | Sí |
+| Sin referencias | Sí |
+
+Preservar vínculos e historia sin cascadas destructivas. La baja de una categoría conforme a CAT-D04 puede dejar referencias históricas de atributos.
+
+#### ATTR-D08 — API, RBAC, versiones y Audit · 21, 26–27, 31
+
+| Operaciones | Permiso |
+|---|---|
+| Consultar definiciones y opciones | ATTRIBUTE_READ |
+| Crear definición | ATTRIBUTE_CREATE |
+| Editar, inactivar o reactivar definición u opción; crear opción; asociar o retirar categoría | ATTRIBUTE_UPDATE |
+| Baja lógica de definición u opción nunca utilizada | ATTRIBUTE_DELETE |
+| Consultar características del producto | PRODUCT_READ |
+| Modificar valores y seleccionar opciones configuradas | PRODUCT_UPDATE |
+| Modificar estado de producto | PRODUCT_STATUS_UPDATE |
+
+AttributeDefinition controla una versión para metadatos, estado, opciones y asociaciones. El producto mantiene la suya para datos comerciales, clasificación, valores y estado. Las modificaciones de definición no incrementan versiones de productos masivamente. Revalidar reglas efectivas bajo el lock de Catalog. Configurar valores después del alta ordinaria. La omisión conserva valores y la retirada explícita queda sujeta a invariantes. Mantener convenciones REST, errores, paginación y autorización.
+
+Audit centralizado registra definiciones, opciones, asociaciones, valores y cambios de estado con actor, tenant, autoridad, acción, referencia, instante, correlación y snapshots pertinentes en la misma transacción. Mantener los cuatro permisos y sus plantillas funcionales sin concesiones automáticas. Conservar el mapa, la unicidad y las reglas actuales de activación de VARIANT. HU-021 conserva generación de combinaciones, valores específicos y nuevas reglas de activación. [Criterios verificables](../security/trazabilidad-refinamiento.md#criterios-hu-010).
 
 ## Criterios de aceptación para pruebas futuras
 
