@@ -80,3 +80,13 @@ Se compararon 32 archivos. Las 13 migraciones activas y las 13 copias histórica
 | `V2__identity_rbac.sql` | `586cd03312b8cf65b24d3331c442fae86433c0e67fd0acc1da9e607e78638fd7` | `b9efc76e02e4d9c0f2f08903bf52b5c7ceb22804d34cea6bd4b9a9bf85f186f4` |
 
 La candidata sigue en `src/test/resources/db/p1-candidate`. Las pruebas de cortes anteriores documentan el hash de entrada. El [corte de Audit R1](../security/audit-centralizado-p1.md#qa-p1-001-d01--resolución-y-verificación-r1) documenta el nuevo.
+
+## Corte de candidata R1 HU-010.2
+
+| Archivo | SHA-256 reportado |
+|---|---|
+| `V10__attribute_atomic_mutations.sql` candidata aislada | `8e37b02676bc8a30a3d23beebc3c83bbdc6fedfedb4804733990d4249dc7427d` |
+| `V9__typed_catalog_attributes.sql` candidata preservada | `8e9a7cc81278a80ffc15742b0e5e82bdd24732b7960bc5937dda4f2452960a3c` |
+| `Hu010CandidateTest` enriquecido para R1 | `a910e34cf48d6ed95e33ac69a2fb30884966e1282cb6208bef34d65fa3192ac1` |
+
+El dictamen técnico R1 no promueve V9/V10 a la ubicación Flyway ordinaria. Los hashes son evidencia del corte reportado; la corrida focal QA y selector de regresión se documentan en el plan.

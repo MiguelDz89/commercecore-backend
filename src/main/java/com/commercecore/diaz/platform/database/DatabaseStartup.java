@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.concurrent.Callable;
+import java.util.jar.JarFile;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.output.MigrateResult;
 
@@ -19,11 +20,17 @@ public final class DatabaseStartup {
     }
 
     public static void main(String[] args) {
+        if (DatabaseStartup.class.getResource("Hu010IntegratedMain.class") != null) {
+            System.err.println("HU-010 integrated launcher blocked: V11 and U2/U3 capabilities are unavailable.");
+            System.exit(1);
+        }
         if (args.length != 2 || !("provision".equals(args[0]) || "start".equals(args[0]))) {
             System.err.println("Usage: DatabaseStartup provision|start <quarkus-run.jar>");
             System.exit(2);
         }
         try {
+            Path jar = Path.of(args[1]);
+            requireOrdinaryRunner(jar);
             String url = required("DB_JDBC_URL");
             String migratorPassword = required("DB_MIGRATOR_PASSWORD");
             String runtimePassword = required("DB_PASSWORD");
@@ -32,8 +39,9 @@ public final class DatabaseStartup {
                         migratorPassword, runtimePassword);
                 return;
             }
+            OrdinaryDatabaseTarget.requireRuntime(url, runtimePassword);
             int exitCode = startAfterMigration(migrator(url, migratorPassword),
-                    () -> launch(Path.of(args[1]), url, runtimePassword));
+                    () -> launch(jar, url, runtimePassword));
             System.exit(exitCode);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
@@ -45,10 +53,20 @@ public final class DatabaseStartup {
         }
     }
 
+    private static void requireOrdinaryRunner(Path path) throws IOException {
+        try (var jar = new JarFile(path.toFile())) {
+            var manifest = jar.getManifest();
+            if (manifest == null || "hu010-integrated".equals(
+                    manifest.getMainAttributes().getValue("CommerceCore-Artifact"))) {
+                throw new IllegalStateException("Expected an ordinary Quarkus runner.");
+            }
+        }
+    }
+
     public static void provision(String url, String administrator, String administratorPassword,
             String migratorPassword, String runtimePassword) throws SQLException {
         try (var connection = DriverManager.getConnection(url, administrator, administratorPassword)) {
-            connection.setAutoCommit(false);
+            OrdinaryDatabaseTarget.requireUnprovisioned(connection);
             String migratorLiteral = quotePassword(connection, migratorPassword);
             String runtimeLiteral = quotePassword(connection, runtimePassword);
             try (var statement = connection.createStatement()) {
@@ -85,6 +103,7 @@ public final class DatabaseStartup {
     }
 
     public static <T> T startAfterMigration(Flyway flyway, Callable<T> launch) throws Exception {
+        OrdinaryDatabaseTarget.requireCompatibleBeforeMigration(flyway);
         migrateAndValidate(flyway);
         return launch.call();
     }

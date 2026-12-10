@@ -184,4 +184,75 @@ class SprintOnePackagedIT {
         var response=HttpClient.newHttpClient().send(request,HttpResponse.BodyHandlers.ofString());
         assertEquals(200,response.statusCode()); return new ObjectMapper().readTree(response.body()).path("access_token").asText();
     }
+
+    @Test
+    void b02PackagedSimpleSearchUsesOrdinaryRuntimeAndIsolatesTenants() throws Exception {
+        String platform = token(KeycloakRealmResource.ADMIN);
+        account(platform);
+        String ownerA = token(KeycloakRealmResource.TENANT), ownerB = token(KeycloakRealmResource.OTHER);
+        UUID tenantA = create(platform,account(ownerA),"b02-pack-a-",List.of("CATALOG_OPERATOR"));
+        UUID tenantB = create(platform,account(ownerB),"b02-pack-b-",List.of("CATALOG_OPERATOR"));
+        UUID catA = UUID.randomUUID(), catB = UUID.randomUUID();
+        try (var c=DriverManager.getConnection(SprintOneIntegrationResource.jdbc,
+                SprintOneIntegrationResource.username,SprintOneIntegrationResource.password);
+             var insert=c.prepareStatement("""
+                     INSERT INTO category(category_id,tenant_id,code,name) VALUES (?,?,'B02','Packaged category')
+                     """);
+             var metadata=c.createStatement()) {
+            for (var row : Map.of(catA,tenantA,catB,tenantB).entrySet()) {
+                insert.setObject(1,row.getKey());
+                insert.setObject(2,row.getValue());
+                assertEquals(1,insert.executeUpdate());
+            }
+            try (var rows=metadata.executeQuery("""
+                    SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank
+                    """)) {
+                var versions=new java.util.ArrayList<String>();
+                while (rows.next()) versions.add(rows.getString(1));
+                assertEquals(List.of("1","2","3","4","5","6","7","8"),versions);
+            }
+            try (var rows=metadata.executeQuery("""
+                    SELECT to_regclass('public.attribute_definition') IS NOT NULL,
+                           to_regprocedure('public.hu010_write_values(uuid,uuid,bigint,jsonb)') IS NULL,
+                           EXISTS (SELECT 1 FROM pg_stat_activity
+                                   WHERE datname=current_database() AND usename='commercecore_runtime')
+                    """)) {
+                assertTrue(rows.next());
+                assertTrue(rows.getBoolean(1) && rows.getBoolean(2) && rows.getBoolean(3));
+            }
+        }
+        String a="/api/v1/tenants/"+tenantA+"/products", b="/api/v1/tenants/"+tenantB+"/products";
+        String productA=b02CreatePackagedSimple(ownerA,a,catA,"B02-A");
+        String productB=b02CreatePackagedSimple(ownerB,b,catB,"B02-B");
+        var own=given().auth().oauth2(ownerA).get(a+"/simple-search").then().statusCode(200)
+                .header("Cache-Control","private, no-store").extract().jsonPath();
+        assertEquals(List.of(productA),own.<String>getList("items.productId"));
+        assertEquals(java.util.Set.of("productId","sku","name","status","categoryId","categoryName",
+                "secondaryCategoryIds","createdAt","updatedAt","version"),own.getMap("items[0]").keySet());
+        assertEquals(List.of(productB),given().auth().oauth2(ownerB).get(b+"/simple-search").then()
+                .statusCode(200).extract().jsonPath().<String>getList("items.productId"));
+        for (String actor : List.of(ownerB,platform)) {
+            var denied=given().auth().oauth2(actor).get(a+"/simple-search").then().statusCode(404)
+                    .contentType("application/problem+json").extract().asString();
+            assertFalse(denied.contains(productA));
+            assertFalse(denied.contains("B02-A"));
+        }
+        given().get(a+"/simple-search").then().statusCode(401)
+                .header("WWW-Authenticate",org.hamcrest.Matchers.containsString("Bearer"));
+        var malformed=given().auth().oauth2(ownerA).queryParam("sort","not-approved")
+                .get(a+"/simple-search").then().statusCode(400)
+                .contentType("application/problem+json").extract().asString();
+        assertFalse(malformed.contains("not-approved"));
+        assertFalse(malformed.contains("SELECT"));
+        given().auth().oauth2(ownerA).queryParam("limit",1).get(a).then().statusCode(200)
+                .body("items[0].productId",org.hamcrest.Matchers.is(productA));
+        given().auth().oauth2(ownerA).get(a+"/"+productA).then().statusCode(200)
+                .body("sku",org.hamcrest.Matchers.is("B02-A"));
+    }
+
+    private static String b02CreatePackagedSimple(String token,String products,UUID category,String sku) {
+        return given().auth().oauth2(token).contentType("application/json")
+                .body(Map.of("categoryId",category,"baseUnit","UNIT","sku",sku,"name","Packaged SIMPLE"))
+                .post(products).then().statusCode(201).extract().path("productId");
+    }
 }

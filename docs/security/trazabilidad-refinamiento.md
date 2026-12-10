@@ -322,3 +322,89 @@ Ratificación ATTR-D01–D08/A1–A4, aceptación del cierre técnico .1 y autor
 **Evidencia nueva, acotada:** prueba focal `Hu010CandidateTest#finiteExactTypedValuesAndPhysicalGuards+valueWritersShareCatalogLockAndUsePostLockTime`, salida 0, 2/2, cero fallos/errores/omisiones; dos bases desechables con V1–V8 más V9 candidata y escrituras con rol temporal por firma. Acredita rollback SQL de valor, no rollback por fallo real de Audit; tampoco acredita batch, API/RBAC ni regresión nueva. Se conserva separada de resultados anteriores 19/19, 56 únicos y 216 históricos.
 
 **Defectos/riesgos y decisión pendiente:** OBS-001 alto bloqueante porque la rutina V9 acepta un único `p_id` y cada éxito incrementa CAS; dos valores encadenados consumen dos versiones aun en una JTA. OBS-004 alto bloqueante porque V9 agrupa bajo `P0001` y mensaje idéntico varias causas. OBS-003 mantiene pendiente el JSON tipado, PATCH y OpenAPI. OBS-002, OBS-005 y OBS-006 requieren evidencia dinámica. El detalle y las propuestas están en el diseño técnico. Dictamen `HU010_2_BLOCKED`; gates 1–5 sin iniciar. Sin aceptar QA independiente ni declarar HU-010 completa.
+
+### HU-010.2 R1 — matriz de evidencia
+
+Dictamen `HU010_2_R1_TECHNICALLY_VERIFIED`. QA independiente volvió a ejecutar el focal final 8/8; regresión V9 19/19 por implementador, reutilizada por QA. Total 27 casos únicos, cero fallos, errores u omisiones. No hay críticos/altos abiertos para el alcance aislado. Esto no acepta funcionalmente HU-010 completa. Focal implementador 8/8. Ambiente: Java 21.0.6, Maven 3.9.11, Flyway 12.0.0 y PostgreSQL temporal 18.7. Comandos y corte Git en el [plan persistente](../refinamiento/plan-ejecucion.md#codex-impl-ep03-003-r1--verificación-técnica); contratos en el [diseño](../refinamiento/CommerceCore_Diseno_Tecnico_HU010.md#codex-impl-ep03-003-r1--contrato-técnico-y-cierre).
+
+| ID | Criterio / evidencia comprobable | Resultado |
+|---|---|---|
+| R1-CA01 | Instalación limpia V1→V10 y actualización V9→V10 con legado; UUID, historia y versión preservados, checksums intactos; Flyway validate y cero pendientes. | Cumplido en bases temporales. |
+| R1-CA02 | Trigger observó exactamente un UPDATE de versión v1→2 para el cambio lógico multiatributo. | Cumplido en focal. |
+| R1-CA03 | Asignación, retirada y omisión: historia creada/cerrada según contrato; omisión conserva. | Cumplido en focal. |
+| R1-CA04 | Fallo real en segundo INSERT produjo SQLSTATE P7501; CAS cero produjo CC106; rollback total de la operación. | Cumplido en focal. |
+| R1-CA05 | Duplicados, cruce de tenant, opción ajena, producto ARCHIVED y VARIANT cubiertos. | Cumplido en focal. |
+| R1-CA06 | Siete tipos, precisión numérica, snapshots, opciones inactivas e instante común cubiertos. | Cumplido en focal. |
+| R1-CA07 | `pg_locks`/`pg_blocking_pids` observó contención; perdedor recibió CC102. | Cumplido en focal. |
+| R1-CA08 | Otro tenant, rollback que libera lock, timeout 55P03 y READ COMMITTED cubiertos. | Cumplido en focal. |
+| R1-CA09 | Códigos y DETAIL, restricciones identificadas y propagación de SQL inesperado cubiertos. | Cumplido en focal. |
+| R1-CA10 | ACL PUBLIC/runtime/heredadas/auxiliares, DML directo, staging y archivo examinados/verificados en candidata. | Cumplido en focal. |
+| R1-CA11 | Regresión V9: 19 casos con target 9; V8 ordinario separado. QA reutilizó el resultado vigente. | Cumplido, sin duplicar conteo: 19 únicos. |
+| R1-CA12 | 22 hashes preexistentes preservados y `git diff --check` con salida 0. | Cumplido en corte informado. |
+
+Riesgos y decisiones pendientes: no iniciar ni autorizar gates 1–5 ni .3; no promover V9/V10, integrar Java/Audit ni operar con datos persistentes. Java/HTTP/RBAC y aceptación funcional integral quedan fuera del alcance, así como cierre de HU-010. El informe Surefire es efímero y se sobrescribe por ejecución; no se preservó copia ni se generaron artefactos adicionales. SHA-256 reportados: V10 `8e37b02676bc8a30a3d23beebc3c83bbdc6fedfedb4804733990d4249dc7427d`, V9 `8e9a7cc81278a80ffc15742b0e5e82bdd24732b7960bc5937dda4f2452960a3c`, prueba `a910e34cf48d6ed95e33ac69a2fb30884966e1282cb6208bef34d65fa3192ac1`.
+
+### HU-010.2 R2 — matriz de evidencia
+
+Dictamen reportado `HU010_2_TECHNICALLY_VERIFIED`, limitado a integración candidata aislada; QA independiente FAVORABLE sin críticos/altos abiertos en ese alcance. No es aceptación funcional de HU-010 ni certificación de producción. HEAD inicial/final informado `3a6fa25a38d5d1634a1540e264532e8bcf669589`, índice inicial vacío, 23 SHA certificados sin cambios. Ambiente temporal: Java 21.0.6, PostgreSQL 18.7, Keycloak 26.7.4.
+
+| Evidencia R2 | Resultado comprobable reportado | Alcance/limitación |
+|---|---|---|
+| Implementación original | 16/16 focal; regresión ordinaria V8 4/4. | Corridas identificadas en `implementacion/focal-verificacion` y `implementacion/regresion-v8`; no se repiten. |
+| QA inicial | 16/16 antes de la interrupción. | No representa la corrida final posterior a la corrección de OpenAPI. |
+| Defecto de contrato hallado por QA | 14 de 19 operaciones sin respuesta 200; esquemas de salida huérfanos; nulabilidad incompleta y objetos sin modo estricto. | Corregidos `AttributeResource.java`, `AttributeJson.java` y `Hu010R2HttpTest.java`; evidencia `implementacion/openapi-correccion/serializacion`. |
+| Focal final | Implementador 3/3 y QA independiente 3/3 sobre los mismos métodos, cero fallos/errores/omitidos. | Selector `Hu010R2HttpTest#isolatedRouteRequiresOidcAndCreatesDefinitionOnV10+typedBatchUsesOneVersionAndPreservesExactValuesAndOmittedRevisions+optionsKeepHistoricalUsageAndOnlyAllowUnselectedActiveOptionsForNewAssignments`; puerto aleatorio. |
+| OpenAPI/HTTP | 19 operaciones: 14×200, 2×201, 3×204; diez cuerpos de solicitud cerrados; siete tipos; `GET current` nullable; `PATCH revisionId` UUID/null. | `qa/openapi-final` y `implementacion/openapi-correccion`; evidencia diferenciada, no sobrescrita. El focal original usó `mvn -q '-Dquarkus.datasource.devservices.enabled=false' '-Dquarkus.keycloak.devservices.enabled=false' '-Dtest=AttributeContractTest,Hu010R2HttpTest,Hu010R2OrdinaryRoutesTest' test`; OpenAPI segregado mediante `commercecore.hu010.openapi.evidence-dir`. |
+| Límites de capas | DTO REST con JSON estricto; dominio sin REST/JDBC/JSONB; puerto de tipo dominio-app; solo JDBC crea JSONB V10 y convierte resultado; REST/servicios no construyen payload V10. | Ratificación reportada del usuario, trazada a OBS-R1-003. |
+| Artefacto ordinario y aislamiento | Inspección de JAR ordinario: solo V1–V8 y sin candidato; prueba de ruta OIDC. | `implementacion/artefacto-ordinario/inspeccion.txt`; regresión V8 4/4 separada. |
+| Transacción y seguridad | Rollback SQL de Audit tras primer evento revierte versión, revisiones, historial y evento previo; contención observada por PID, revocación, tenant separado; ACL no-owner sobre cinco vistas/permisos fixture; sin DML directo ni archivo/staging. | No exagerar cobertura HTTP de versión de opción: evidenciada en SQL R1. |
+
+QA reutilizó 13 casos vigentes no afectados de la corrida focal inicial 16/16 y ejecutó los tres métodos corregidos: 16 casos únicos R2 QA. La corrida inicial QA 16/16 ocurrió antes de la interrupción y se conserva como evidencia histórica, no se suma de nuevo. El implementador reportó 16/16 originales y 3/3 tras corregir el contrato; estos mismos tres métodos no se duplican contra QA. Los cuatro casos de regresión V8 se contabilizan aparte. R1/V9 mantiene evidencia separada bajo [R1](#hu-0102-r1--matriz-de-evidencia), con referencia de QA `r1-qa-reference`; no se repitieron sus suites ni se reemplazaron sus salidas.
+
+| Criterio | Estado actualizado tras R2 | Evidencia/límite restante |
+|---|---|---|
+| CA-HU010-01 | VERIFIED_IN_SCOPE para persistencia temporal previa. | Sin mapeos ni diagnóstico con datos operativos. |
+| CA-HU010-02 | VERIFIED_IN_SCOPE para integridad física previa. | No acredita lectura operativa general. |
+| CA-HU010-03 | VERIFIED_IN_SCOPE para .2 aislada: HTTP de definición, identidad, permisos y respuestas. | Aceptación funcional integral HU-010. |
+| CA-HU010-04 | VERIFIED_IN_SCOPE para .2 aislada: siete tipos, exactitud y contrato HTTP/OpenAPI. | Aceptación funcional integral HU-010. |
+| CA-HU010-05 | VERIFIED_IN_SCOPE para .2 aislada: opciones, historial/uso y null, conjunto vacío y omisión. | Integración de requisitos de producto y guardas .3. |
+| CA-HU010-06 | VERIFIED_IN_SCOPE para .2 aislada: uso histórico de opción y permiso efectivo. | Integración de dependencia con estados de producto en .3. |
+| CA-HU010-07 | VERIFIED_IN_SCOPE para resolución y lectura HTTP aisladas. | Guardas de activación y cambios de requisito coordinados en .3. |
+| CA-HU010-08 | DEFERRED_TO_HU010_3. | Guardas de activación individual y masiva. |
+| CA-HU010-09 | PARTIALLY_VERIFIED; guardas transversales ejercitadas para .2. | Retirada de asociación que deja producto vigente huérfano en estado no archivado, y reclasificación integrada quedan limitadas a .3. |
+| CA-HU010-10 | PARTIALLY_VERIFIED; contención por PID observada en escenario focal. | Cambios de requisitos y transacciones independientes coordinados en .3. |
+| CA-HU010-11 | PARTIALLY_VERIFIED; vigencia e historial de opción cubiertos en el escenario HTTP. | Guardas de estados y dependencias producto integradas en .3. |
+| CA-HU010-12 | PARTIALLY_VERIFIED; metadata administrativa verificada. | Proyección/filtro público corresponden a G. |
+| CA-HU010-13 | PARTIALLY_VERIFIED; OIDC, permisos explícitos, separación tenant y ACL no-owner comprobados. | Aceptación de seguridad integral y coordinación de aprovisionamiento I. |
+| CA-HU010-14 | PARTIALLY_VERIFIED; PATCH, omisión/retirada y UUID nullable comprobados en contrato. | Guardas de requisito/estado integradas en .3. |
+| CA-HU010-15 | PARTIALLY_VERIFIED; fallo real de Audit revierte operación SQL en el escenario reportado. | Fallo/rollback en flujos de activación masiva de .3. |
+| CA-HU010-16 | PARTIALLY_VERIFIED. | Regresión integral y JAR del hito siguen pendientes; R2 acredita cuatro regresiones ordinarias V8 separadas. |
+
+**Observaciones y decisiones:** OBS-R1-001 cerrada para integridad; OBS-R1-002 atendida con evidencias QA focal final/OpenAPI separadas y `r1-qa-reference`; OBS-R1-003 ratificada por el usuario con los siete límites de capas y representación; OBS-R1-004 atendida por aislamiento V8/JAR/ruta OIDC. OBS-R1 es un conjunto distinto de OBS-HU010-001–006; estas últimas quedan resueltas en el alcance .2 reportado. No hay nuevo bloqueo crítico/alto QA en el alcance aislado.
+
+Riesgos y decisiones pendientes: .3; G (incluido CA12); gates restantes; aceptación funcional del Product Owner; regresión integral, JAR integral, datos/mapeos operativos y entrada en servicio. Los requisitos aprobados no se alteran. No se cierra HU-010 integral ni se afirma producción verificada.
+
+### HU-010.3 — cobertura prevista y gates
+
+**30/11/2026.** Cierres técnicos HU-010.1, HU-010.2 R1/R2 aceptados y OBS-R2-001–006 aprobadas. El [diseño .3](../refinamiento/CommerceCore_Diseno_Tecnico_HU010.md#codex-design-ep03-004--integración-transversal-hu-0103) incorpora revisión independiente estática. Estas pruebas son futuras. Se conserva la evidencia anterior por corte.
+
+| CA-HU010 | Evidencia que se conserva | Prueba prevista y criterio de salida | Unidad y dependencias |
+|---|---|---|---|
+| 01 | HU-010.1 verificó diagnóstico y migración sintética; R1 conservó filas V9. | Instalación V11 limpia y upgrade V10 sin alterar checksums ni legado; V10 válida con ACTIVE incompleto o vigencia incompatible se rechaza sin reparación. | U1/U2 · datos/mapeos reales en gate operativo. |
+| 02 | FK de pertenencia, archivo/staging denegados. | Negativos de pertenencia sobre producto, categoría, atributo, opción y deltas; ningún dato ni cambio ajeno. | U2/U3 · ACL. |
+| 03 | Unicidad, código reservado e identidad inmutable en R2. | Regresión focal de alta y conflicto de código bajo lock. Reusar R2 si la ruta resulta idéntica. | U2/U4. |
+| 04 | Siete tipos, exactitud y transporte R2, parsers V10. | PATCH integrado con tipos y límites BIGINT/NUMERIC, sin coerción ni redondeo, contrato estricto y OpenAPI. | U2 · OBS-R1-003. |
+| 05 | Opciones inactivas y selección/historia en R2. | PATCH conserva opción inactiva ya vigente según reglas y rechaza ajenas, nuevas inactivas, duplicadas y reselección de historia. | U2 · V10. |
+| 06 | Baja de opción e historial comprobados. | Uso frente a baja en ambos órdenes. Referencia persiste tras cierre derivado y reaparición de alcance. | U3. |
+| 07 | Herencia principal/secundaria en R2. | Traslado y dedup; hija no debilita, secundaria opcional; categoría INACTIVE y DELETED según alcance. | U3 · Category. |
+| 08 | Guardas de estados vigentes preservadas. | Activación individual y masiva desde DRAFT, PENDING_RECEIPT e INACTIVE. Un faltante al final revierte el lote; VARIANT conserva su contrato. | U3 · ambas rutas por `applyStatusChange`. |
+| 09 | Guardas locales y vigencia R2. | Reclasificar y completar con un CAS. Cerrar solo pérdidas incluso con definición INACTIVE. Ruta alternativa conserva. Reaparición no restaura. | U2/U3 · D03–D05. |
+| 10 | R2 valida requisitos locales de asociaciones y reactivación. | Cambio de obligatoriedad, jerarquía o definición frente a activación en ambos órdenes. El perdedor observa el estado confirmado y revierte íntegro. | U3 · H/I separados. |
+| 11 | Estados, bajas y referencias R2. | Preservar historia y referencias de ARCHIVED tras baja permitida. Probar terminales, vigentes, reactivación y cambios sin bump masivo. | U3 · D04/D05. |
+| 12 | Indicadores y validación administrativa R2. | Preservar contrato de flags y comprobar que no se introduzca propagación pública. | U2/U4 · G. |
+| 13 | OIDC, permisos explícitos, cinco vistas R2 y ACL. | Revocación durante espera, tenant independiente, PUBLIC/herencia/ACL por columna, ausencia de acceso a auxiliares y wrappers V10 no guardados en V11. | U1–U4 · H/I y D06. |
+| 14 | CAS por valores, omisión/retirada y arreglos tipados R2. | PATCH y ruta R2 con un incremento. Conflicto obsoleto, asignación igual renueva, retiro único, metadatos sin bump y CAS por Product afectado según aprobación. | U2/U3 · D03/D04. |
+| 15 | Fallo real Audit revirtió R2. | INSERT tardío fallido tras causa y cambios de varios Product. Revertir filas/versiones/historia/eventos, con actor, permiso causal y correlación verificables. | U3/U4 · D04 y H/I. |
+| 16 | 16 QA R2 únicos, 4 regresiones V8 y JAR ordinario inspeccionado. | Regresión Category/Product/precios/publicación/VARIANT, Surefire, Failsafe, ambos JAR, exclusión de clases/rutas, destinos cruzados rechazados y 23 SQL intactos. | U4 · custodia fuera de target antes de clean. |
+
+**Estado** `HU010_3_DESIGN_READY_WITH_CONDITIONS`. QA estática. H0103-D01–D06 preceden los incrementos según corresponda. G conserva proyección, H coordinación de suspensión/revocación e I aprovisionamiento RBAC. Aceptación funcional y entrada en servicio tienen gates propios.

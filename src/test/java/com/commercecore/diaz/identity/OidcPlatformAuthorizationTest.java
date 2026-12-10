@@ -17,10 +17,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import jakarta.inject.Inject;
 import com.commercecore.diaz.audit.support.P1AuditDatabaseResource;
@@ -3373,5 +3376,612 @@ class OidcPlatformAuthorizationTest {
 
     private static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+    @Inject com.commercecore.diaz.platform.database.ReadOnlySnapshot r1Snapshot;
+    @Inject javax.sql.DataSource r1DataSource;
+
+    @Test
+    void r1SimpleSearchHonorsProjectionFiltersAndLegacyRoutes() throws Exception {
+        String bearer = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        var f = r1SearchFixture(provision(bearer));
+        var other = r1SearchFixture(provision(token(KeycloakRealmResource.OTHER,"commercecore-api")));
+        UUID inactive = UUID.randomUUID();
+        var instant = java.time.OffsetDateTime.parse("2026-01-02T10:04:05.123456Z");
+        try (var c = fixtures.open()) {
+            r1Sql(c, "INSERT INTO category(category_id,tenant_id,parent_category_id,code,name,status) VALUES (?,?,?,'CHILD','Secundaria','INACTIVE')", inactive, f.tenant(), f.category());
+            r1Sql(c, "INSERT INTO product_secondary_category(tenant_id,product_id,category_id) VALUES (?,?,?)", f.tenant(), f.product(), inactive);
+            r1Sql(c, "UPDATE product SET sku='CASCO-001',name=?,description=?,brand=?,created_at=?,updated_at=? WHERE product_id=?",
+                    "Cafe\u0301", "text %_ / literal", " Marca Á ".strip(), instant, instant, f.product());
+            for (int i = 0; i < 21; i++) {
+                r1Sql(c, "INSERT INTO product(tenant_id,category_id,sku,name,status,structure_type) VALUES (?,?,?,'ZZ-mismo','DRAFT','SIMPLE')",
+                        f.tenant(), f.category(), "XYZ-" + i);
+            }
+            r1Sql(c, "INSERT INTO product(tenant_id,category_id,sku,name,status,structure_type) VALUES (?,?,'VIEJO','Archivado','ARCHIVED','SIMPLE')",
+                    f.tenant(), f.category());
+        }
+        String url = f.path() + "/simple-search";
+        var result = given().auth().oauth2(bearer)
+                .queryParam("q", "CAFÉ").queryParam("brand", "marCA A\u0301")
+                .queryParam("categoryId", f.category().toString())
+                .queryParam("createdFrom", "2026-01-02T05:04:05.123456-05:00")
+                .queryParam("createdBefore", "2026-01-02T10:04:05.123457Z")
+                .get(url).then().statusCode(200).header("Cache-Control", "private, no-store")
+                .body("items.size()", is(1)).body("items[0].productId", is(f.product().toString()))
+                .body("items[0].categoryName", is("Principal"))
+                .body("items[0].secondaryCategoryIds[0]", is(inactive.toString()))
+                .body("hasNext", is(false)).extract().jsonPath();
+        assertEquals(java.util.Set.of("productId","sku","name","brand","status","categoryId","categoryName",
+                "secondaryCategoryIds","createdAt","updatedAt","version"), result.getMap("items[0]").keySet());
+        for (String term : java.util.List.of("casco-001", "marca á", "%_", "/ literal")) {
+            given().auth().oauth2(bearer).queryParam("q", term).get(url).then().statusCode(200)
+                    .body("items.size()", is(1));
+        }
+        for (String term : java.util.List.of("CASCO001", "cafe", "marca a")) {
+            given().auth().oauth2(bearer).queryParam("q", term).get(url).then().statusCode(200).body("items.size()", is(0));
+        }
+        try (var c = fixtures.open()) {
+            r1Sql(c, "UPDATE category SET status='DELETED' WHERE category_id=?",inactive);
+        }
+        given().auth().oauth2(bearer).queryParam("categoryId", inactive.toString()).get(url).then().statusCode(200)
+                .body("items.size()", is(1)).body("items[0].productId", is(f.product().toString()));
+        given().auth().oauth2(bearer).queryParam("categoryId", other.category().toString()).get(url).then()
+                .statusCode(200).body("items.size()", is(0)).body("hasNext",is(false));
+        for (String sort : java.util.List.of("sku","name","category","updatedAt")) {
+            for (String dir : java.util.List.of("asc","desc")) {
+                given().auth().oauth2(bearer).queryParam("sort",sort).queryParam("direction",dir).get(url).then()
+                        .statusCode(200).body("items.size()",is(20)).body("hasNext",is(true));
+                given().auth().oauth2(bearer).queryParam("sort",sort).queryParam("direction",dir)
+                        .queryParam("offset",20).get(url).then().statusCode(200)
+                        .body("items.size()",is(2)).body("hasNext",is(false));
+            }
+        }
+        given().auth().oauth2(bearer).queryParam("status","ARCHIVED").get(url).then().statusCode(200)
+                .body("items.size()",is(1)).body("items[0].sku",is("VIEJO"));
+        given().auth().oauth2(bearer).queryParam("limit",1).get(f.path()).then().statusCode(200).body("items.size()",is(1));
+        given().auth().oauth2(bearer).get(f.path()+"/"+f.product()).then().statusCode(200).body("sku",is("CASCO-001"));
+        given().auth().oauth2(bearer).queryParam("limit",1).get(url).then().statusCode(400);
+        given().auth().oauth2(bearer).queryParam("name","obsolete").get(url).then().statusCode(400);
+        given().auth().oauth2(bearer).queryParam("limit",20,50).get(url).then().statusCode(400);
+        given().auth().oauth2(bearer).queryParam("q","\u0000").get(url).then().statusCode(400);
+        given().auth().oauth2(bearer).queryParam("limit",1).get(other.path()+"/simple-search").then().statusCode(404);
+        given().get(url).then().statusCode(401).header("WWW-Authenticate",org.hamcrest.Matchers.containsString("Bearer"));
+        var spec = new ObjectMapper().readTree(given().accept("application/json").get("/q/openapi").then().statusCode(200).extract().asString());
+        var operation = spec.path("paths").path("/api/v1/tenants/{tenantId}/products/simple-search").path("get");
+        assertTrue(operation.path("responses").has("200"));
+        assertTrue(operation.path("security").toString().contains("bearerAuth"));
+        var shape = spec.path("components").path("schemas").path("ProductSimpleSearchResponse").toString();
+        assertFalse(shape.contains("cost") || shape.contains("price") || shape.contains("description"));
+    }
+
+    @Test
+    void r1SimpleSearchUsesOneSnapshotAcrossConcurrentInvalidators() throws Exception {
+        String bearer = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        UUID actor = provision(bearer);
+        for (String invalidator : java.util.List.of("permission","association","membership","tenant","account")) {
+            var f = r1SearchFixture(actor);
+            try (var writer = fixtures.open(); var worker = Executors.newSingleThreadExecutor()) {
+                writer.setAutoCommit(false);
+                try (var lock = writer.createStatement()) {
+                    lock.execute("LOCK TABLE product IN ACCESS EXCLUSIVE MODE");
+                }
+                int pid;
+                try (var statement = writer.createStatement(); var rows = statement.executeQuery("SELECT pg_backend_pid()")) {
+                    assertTrue(rows.next());
+                    pid = rows.getInt(1);
+                }
+                var reading = worker.submit(() -> given().auth().oauth2(bearer).get(f.path()+"/simple-search"));
+                try {
+                    r1AwaitBlockedProductRead(pid);
+                    switch (invalidator) {
+                        case "permission" -> r1Sql(writer,"DELETE FROM role_permission WHERE tenant_id=? AND role_id=? AND permission_code='PRODUCT_READ'",f.tenant(),f.role());
+                        case "association" -> r1Sql(writer,"DELETE FROM membership_role WHERE tenant_id=? AND membership_id=? AND role_id=?",f.tenant(),f.membership(),f.role());
+                        case "membership" -> r1Sql(writer,"UPDATE tenant_membership SET status='SUSPENDED' WHERE membership_id=?",f.membership());
+                        case "tenant" -> r1Sql(writer,"UPDATE tenant SET status='SUSPENDED' WHERE tenant_id=?",f.tenant());
+                        case "account" -> r1Sql(writer,"UPDATE user_account SET status='DISABLED' WHERE user_id=?",actor);
+                        default -> throw new AssertionError(invalidator);
+                    }
+                    r1Sql(writer,"UPDATE product SET name='Post snapshot' WHERE product_id=?",f.product());
+                    r1Sql(writer,"UPDATE category SET name='Post categorization' WHERE category_id=?",f.category());
+                    writer.commit();
+                    reading.get(12,TimeUnit.SECONDS).then().statusCode(200)
+                            .body("items[0].name",is("Pre snapshot")).body("items[0].categoryName",is("Principal"));
+                    given().auth().oauth2(bearer).get(f.path()+"/simple-search").then().statusCode(404);
+                } finally {
+                    writer.rollback();
+                    reading.cancel(true);
+                    if (invalidator.equals("account")) {
+                        try (var c = fixtures.open()) {
+                            r1Sql(c,"UPDATE user_account SET status='ACTIVE' WHERE user_id=?",actor);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void r1SimpleSearchFailsClosedAndSnapshotSettingsDoNotLeak() throws Exception {
+        String bearer = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        var f = r1SearchFixture(provision(bearer));
+        UUID child = UUID.randomUUID();
+        try (var c = fixtures.open()) {
+            r1Sql(c,"INSERT INTO category(category_id,tenant_id,parent_category_id,code,name) VALUES (?,?,?,'CYCLE','Hija')",
+                    child, f.tenant(), f.category());
+            r1Sql(c,"UPDATE category SET parent_category_id=? WHERE category_id=?",child,f.category());
+        }
+        var error = given().auth().oauth2(bearer).get(f.path()+"/simple-search").then().statusCode(500)
+                .contentType("application/problem+json").extract().asString();
+        assertFalse(error.contains("Inconsistent category hierarchy") || error.contains(f.product().toString()));
+        var setup = r1Snapshot.read(() -> r1TxConfiguration());
+        assertEquals(java.util.List.of("repeatable read","on","4s"),setup);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () ->
+                r1Snapshot.read(() -> {
+                    try (var c=r1DataSource.getConnection()) {
+                        r1Sql(c,"UPDATE product SET name='Must not write' WHERE product_id=?",f.product());
+                        return null;
+                    } catch (java.sql.SQLException e) {
+                        assertEquals("25006",e.getSQLState());
+                        throw new IllegalStateException(e);
+                    }
+                }));
+        var after = r1TxConfiguration();
+        assertEquals("read committed",after.get(0));
+        assertEquals("off",after.get(1));
+        assertFalse("4s".equals(after.get(2)));
+        assertEquals(1,sqlCount("SELECT count(*) FROM product WHERE product_id=? AND name='Pre snapshot'",f.product()));
+    }
+
+    private java.util.List<String> r1TxConfiguration() {
+        try (var c = r1DataSource.getConnection(); var s = c.createStatement();
+             var rows = s.executeQuery("SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only'), current_setting('statement_timeout')")) {
+            assertTrue(rows.next());
+            return java.util.List.of(rows.getString(1), rows.getString(2), rows.getString(3));
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void r1AwaitBlockedProductRead(int blocker) throws Exception {
+        long end = System.nanoTime() + java.time.Duration.ofMillis(2400).toNanos();
+        while (System.nanoTime() < end) {
+            if (sqlCount("""
+                    SELECT count(*) FROM pg_locks
+                    WHERE relation = 'product'::regclass AND NOT granted AND mode = 'AccessShareLock'
+                      AND ? = ANY(pg_blocking_pids(pid))
+                    """,blocker)>0) return;
+            TimeUnit.MILLISECONDS.sleep(20);
+        }
+        throw new AssertionError("Expected observed SELECT lock wait on the product relation");
+    }
+
+    private record R1SearchFixture(UUID tenant, UUID membership, UUID role, UUID category, UUID product) {
+        String path() {return "/api/v1/tenants/"+tenant+"/products";}
+    }
+
+    private R1SearchFixture r1SearchFixture(UUID actor) throws Exception {
+        var f = new R1SearchFixture(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID());
+        try (var c = fixtures.open()) {
+            c.setAutoCommit(false);
+            r1Sql(c,"INSERT INTO tenant(tenant_id,slug,legal_name,display_name) VALUES (?,?,'Fixture','Fixture')",f.tenant(),"r1-"+f.tenant());
+            r1Sql(c,"INSERT INTO tenant_membership(membership_id,tenant_id,user_id) VALUES (?,?,?)",f.membership(),f.tenant(),actor);
+            r1Sql(c,"INSERT INTO app_role(role_id,tenant_id,code,name) VALUES (?,?,'r1_reader','Reader')",f.role(),f.tenant());
+            r1Sql(c,"INSERT INTO role_permission(tenant_id,role_id,permission_code) VALUES (?,?,'PRODUCT_READ')",f.tenant(),f.role());
+            r1Sql(c,"INSERT INTO membership_role(tenant_id,membership_id,role_id) VALUES (?,?,?)",f.tenant(),f.membership(),f.role());
+            r1Sql(c,"INSERT INTO category(category_id,tenant_id,code,name) VALUES (?,?,'ROOT','Principal')",f.category(),f.tenant());
+            r1Sql(c,"INSERT INTO product(product_id,tenant_id,category_id,sku,name,structure_type) VALUES (?,?,?,'ORIGINAL','Pre snapshot','SIMPLE')",
+                    f.product(),f.tenant(),f.category());
+            c.commit();
+        }
+        return f;
+    }
+
+    @Test
+    void r1ProvisioningConvergesAndDoesNotReactivateOrCrossBind() throws Exception {
+        String path = "/api/v1/accounts/me/provisioning";
+        given().post(path).then().statusCode(401).header("WWW-Authenticate",org.hamcrest.Matchers.containsString("Bearer"));
+        given().auth().oauth2("invalid").post(path).then().statusCode(401)
+                .header("WWW-Authenticate",org.hamcrest.Matchers.containsString("Bearer"));
+        String bearer = token(KeycloakRealmResource.PROVISION_ONLY,"commercecore-api");
+        String foreign = token(KeycloakRealmResource.PROVISION_ONLY,"commercecore-api",issuer.replace("/commercecore-test","/foreign-test"));
+        given().auth().oauth2(foreign).post(path).then().statusCode(401);
+        var claims = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(bearer.split("\\.")[1]));
+        String subject = claims.path("sub").asText();
+        String email = claims.path("email").asText();
+        assertFalse(subject.isEmpty());
+        assertFalse(email.isEmpty());
+        assertEquals(0,sqlCount("SELECT count(*) FROM user_account WHERE oidc_issuer=? AND oidc_subject=?",issuer,subject));
+        UUID misleading;
+        try (var c = fixtures.open()) {
+            misleading = UUID.randomUUID();
+            r1Sql(c,"INSERT INTO user_account(user_id,oidc_issuer,oidc_subject,email) VALUES (?,?,?,?)",
+                    misleading,"https://issuer-fixture.invalid",subject,email);
+            r1Sql(c,"INSERT INTO user_account(oidc_issuer,oidc_subject,email) VALUES (?,?,?)",
+                    issuer,"different-"+UUID.randomUUID(),email);
+        }
+        UUID account;
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var gate = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<UUID> request = () -> {
+                gate.await(12,TimeUnit.SECONDS);
+                return provision(bearer);
+            };
+            var first = workers.submit(request);
+            var second = workers.submit(request);
+            account = first.get(20,TimeUnit.SECONDS);
+            assertEquals(account,second.get(20,TimeUnit.SECONDS));
+        }
+        assertFalse(misleading.equals(account));
+        assertEquals(account,provision(bearer));
+        assertEquals(1,sqlCount("SELECT count(*) FROM user_account WHERE oidc_issuer=? AND oidc_subject=?",issuer,subject));
+        try (var c = fixtures.open()) {
+            r1Sql(c,"UPDATE user_account SET status='DISABLED' WHERE user_id=?",account);
+        }
+        try {
+            assertEquals(account,provision(bearer));
+            assertEquals(1,sqlCount("SELECT count(*) FROM user_account WHERE user_id=? AND status='DISABLED'",account));
+            assertEquals(0,sqlCount("SELECT count(*) FROM tenant_membership WHERE user_id=?",account));
+            assertEquals(0,sqlCount("""
+                    SELECT count(*) FROM membership_role r JOIN tenant_membership m USING (tenant_id,membership_id)
+                    WHERE m.user_id=?
+                    """,account));
+        } finally {
+            try (var c = fixtures.open()) {
+                r1Sql(c,"UPDATE user_account SET status='ACTIVE' WHERE user_id=?",account);
+            }
+        }
+    }
+
+    @Test
+    void r1ProvisioningRollsBackWhenDependencySignalsUnavailable() throws Exception {
+        String bearer = token(KeycloakRealmResource.UNPROVISIONED,"commercecore-api");
+        var claims = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(bearer.split("\\.")[1]));
+        String subject = claims.path("sub").asText();
+        assertEquals(0,sqlCount("SELECT count(*) FROM user_account WHERE oidc_issuer=? AND oidc_subject=?",issuer,subject));
+        // Isolated DB owned by P1AuditDatabaseResource. The SQLSTATE is emitted after INSERT begins,
+        // before commit, and no network or persistent DB configuration is changed.
+        try (var c = fixtures.open(); var s=c.createStatement()) {
+            s.execute("""
+                    CREATE FUNCTION r1_provision_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'test fixture' USING ERRCODE = '08006'; END $$;
+                    CREATE TRIGGER r1_provision_failure AFTER INSERT ON user_account
+                    FOR EACH ROW EXECUTE FUNCTION r1_provision_failure();
+                    """);
+        }
+        try {
+            var result=given().auth().oauth2(bearer).post("/api/v1/accounts/me/provisioning").then().statusCode(503)
+                    .contentType("application/problem+json").extract().asString();
+            assertFalse(result.contains("test fixture") || result.contains(subject));
+            assertEquals(0,sqlCount("SELECT count(*) FROM user_account WHERE oidc_issuer=? AND oidc_subject=?",issuer,subject));
+        } finally {
+            try(var c=fixtures.open();var s=c.createStatement()){
+                s.execute("DROP TRIGGER r1_provision_failure ON user_account; DROP FUNCTION r1_provision_failure()");
+            }
+        }
+    }
+
+    private static void r1Sql(Connection connection,String sql,Object... params) throws java.sql.SQLException {
+        try(var statement=connection.prepareStatement(sql)) {
+            for(int i=0;i<params.length;i++) statement.setObject(i+1,params[i]);
+            assertEquals(1,statement.executeUpdate());
+        }
+    }
+
+    @Test
+    void b02SimpleSearchClassificationsStatesAndTemporalBoundaries() throws Exception {
+        String token = token(KeycloakRealmResource.ADMIN, "commercecore-api");
+        var f = r1SearchFixture(provision(token));
+        var other = r1SearchFixture(provision(token(KeycloakRealmResource.OTHER, "commercecore-api")));
+        UUID child = UUID.randomUUID(), leaf = UUID.randomUUID(), unrelated = UUID.randomUUID();
+        UUID pending = UUID.randomUUID(), active = UUID.randomUUID(), inactive = UUID.randomUUID();
+        UUID archived = UUID.randomUUID(), outside = UUID.randomUUID();
+        var start = java.time.OffsetDateTime.parse("2026-01-02T10:04:05.123456Z");
+        var end = start.plusNanos(2_000);
+        try (var c = fixtures.open()) {
+            b02Category(c, f.tenant(), child, f.category(), "C", "Child", "INACTIVE");
+            b02Category(c, f.tenant(), leaf, child, "L", "Leaf", "DELETED");
+            b02Category(c, f.tenant(), unrelated, null, "U", "Unrelated", "ACTIVE");
+            r1Sql(c, "UPDATE product SET created_at=?,updated_at=? WHERE product_id=?", start, start, f.product());
+            b02Product(c, f.tenant(), pending, child, "PENDING", "Pending", "PENDING_RECEIPT", start, end);
+            b02Product(c, f.tenant(), active, unrelated, "ACTIVE", "Active", "ACTIVE", end, start);
+            b02Product(c, f.tenant(), inactive, leaf, "INACTIVE", "Inactive", "INACTIVE", start.minusNanos(1_000), start);
+            b02Product(c, f.tenant(), archived, f.category(), "ARCHIVED", "Archived", "ARCHIVED", start, start);
+            b02Product(c, f.tenant(), outside, unrelated, "OUTSIDE", "Outside", "DRAFT", start, start.minusNanos(1_000));
+            for (UUID id : List.of(child, leaf)) {
+                r1Sql(c, "INSERT INTO product_secondary_category(tenant_id,product_id,category_id) VALUES (?,?,?)",
+                        f.tenant(), active, id);
+            }
+        }
+        String url = f.path() + "/simple-search";
+        assertEquals(List.of(active,inactive,pending,f.product()), b02Ids(token,url,Map.of("categoryId", f.category())));
+        assertEquals(List.of(active,inactive,pending), b02Ids(token,url,Map.of("categoryId", child)));
+        assertEquals(List.of(active,inactive), b02Ids(token,url,Map.of("categoryId", leaf)));
+        for (UUID category : List.of(other.category(), UUID.randomUUID())) {
+            assertEquals(List.of(), b02Ids(token,url,Map.of("categoryId",category)));
+        }
+        Map<String,List<UUID>> states = Map.of("DRAFT", List.of(outside,f.product()), "PENDING_RECEIPT", List.of(pending),
+                "ACTIVE", List.of(active), "INACTIVE", List.of(inactive), "ARCHIVED", List.of(archived));
+        for (var entry : states.entrySet()) {
+            assertEquals(entry.getValue(), b02Ids(token,url,Map.of("status",entry.getKey())), entry.getKey());
+        }
+        assertEquals(List.of(active,inactive,outside,pending,f.product()), b02Ids(token,url,Map.of()));
+        assertEquals(List.of(active,outside,pending,f.product()), b02Ids(token,url,Map.of("createdFrom",start.toString())));
+        assertEquals(List.of(inactive,outside,pending,f.product()), b02Ids(token,url,Map.of("createdBefore",end.toString())));
+        assertEquals(List.of(active,inactive,pending,f.product()), b02Ids(token,url,Map.of("updatedFrom",start.toString())));
+        assertEquals(List.of(active,inactive,outside,f.product()), b02Ids(token,url,Map.of("updatedBefore",end.toString())));
+        assertEquals(List.of(f.product()), b02Ids(token,url,Map.of(
+                "createdFrom","2026-01-02T05:04:05.123456-05:00","createdBefore",end.toString(),
+                "updatedFrom",start.toString(),"updatedBefore",end.toString())));
+        UUID fourth = UUID.randomUUID();
+        try (var c = fixtures.open()) {
+            b02Category(c, f.tenant(), fourth, leaf, "4", "Fourth level", "INACTIVE");
+        }
+        try {
+            var error = given().auth().oauth2(token).get(url).then().statusCode(500)
+                    .contentType("application/problem+json").extract().asString();
+            assertFalse(error.contains(fourth.toString()));
+            assertFalse(error.contains("rooted"));
+            assertFalse(error.contains("Fourth level"));
+        } finally {
+            try (var c = fixtures.open()) {
+                r1Sql(c, "DELETE FROM category WHERE category_id=?", fourth);
+            }
+        }
+    }
+
+    @Test
+    void b02SimpleSearchOrdersIdsAndPaginatesAfterDeduplicating() throws Exception {
+        String token = token(KeycloakRealmResource.ADMIN,"commercecore-api");
+        var f = r1SearchFixture(provision(token));
+        UUID child = UUID.randomUUID(), a = UUID.fromString("21000000-0000-4000-8000-000000000001");
+        UUID b = UUID.fromString("21000000-0000-4000-8000-000000000002");
+        UUID d = UUID.fromString("21000000-0000-4000-8000-000000000003");
+        var t = java.time.OffsetDateTime.parse("2026-01-03T10:00:00Z");
+        var fillers = new java.util.ArrayList<UUID>();
+        try (var c = fixtures.open()) {
+            b02Category(c, f.tenant(), child, f.category(), "A", "A category", "ACTIVE");
+            b02Product(c,f.tenant(),a,child,"ZZ-1","Same","ACTIVE",t,t.plusSeconds(1));
+            b02Product(c,f.tenant(),b,f.category(),"AA-1","Same","ACTIVE",t,t.plusSeconds(1));
+            b02Product(c,f.tenant(),d,child,"MM-1","First","ACTIVE",t,t);
+            for (UUID id : List.of(a,b,d)) {
+                r1Sql(c,"UPDATE product SET description='order-suite' WHERE product_id=?",id);
+            }
+            r1Sql(c,"INSERT INTO product_secondary_category(tenant_id,product_id,category_id) VALUES (?,?,?)",
+                    f.tenant(),b,child);
+            for (int i = 0; i < 18; i++) {
+                UUID id = UUID.nameUUIDFromBytes((f.tenant()+":page:"+i).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                fillers.add(id);
+                b02Product(c,f.tenant(),id,child,"EXTRA-"+i,"Filler","DRAFT",t,t);
+            }
+        }
+        String url = f.path()+"/simple-search";
+        var order = Map.of("sku",List.of(List.of(b,d,a),List.of(a,d,b)),
+                "name",List.of(List.of(d,a,b),List.of(a,b,d)),
+                "category",List.of(List.of(a,d,b),List.of(b,a,d)),
+                "updatedAt",List.of(List.of(d,a,b),List.of(a,b,d)));
+        for (var entry : order.entrySet()) {
+            for (int i=0;i<2;i++) {
+                assertEquals(entry.getValue().get(i),b02Ids(token,url,Map.of("q","order-suite",
+                        "sort",entry.getKey(),"direction",i==0?"asc":"desc")),entry.getKey());
+            }
+        }
+        fillers.sort(java.util.Comparator.comparing(UUID::toString));
+        var expected = new java.util.ArrayList<>(fillers);
+        expected.addAll(List.of(d,f.product(),a,b)); // Filler, First, Pre snapshot, Same
+        var params = Map.of("categoryId",f.category(),"limit",20,"offset",0);
+        var page = given().auth().oauth2(token).queryParams(params).get(url).then()
+                .statusCode(200).extract().jsonPath();
+        assertEquals(expected.subList(0,20),page.<String>getList("items.productId").stream().map(UUID::fromString).toList());
+        assertEquals(java.util.Set.of("items","offset","limit","hasNext"),page.getMap("").keySet());
+        assertTrue(page.getBoolean("hasNext"));
+        assertFalse(page.getMap("items[0]").containsKey("brand"),"Nullable brand is omitted");
+        assertEquals(expected.subList(0,20),b02Ids(token,url,params));
+        var last = given().auth().oauth2(token).queryParams(Map.of("categoryId",f.category(),"limit",20,"offset",20))
+                .get(url).then().statusCode(200).extract().jsonPath();
+        assertEquals(expected.subList(20,22),last.<String>getList("items.productId").stream().map(UUID::fromString).toList());
+        assertFalse(last.getBoolean("hasNext"));
+    }
+
+    private static void b02Category(java.sql.Connection c,UUID tenant,UUID id,UUID parent,String code,String name,String status)
+            throws Exception {
+        r1Sql(c,"INSERT INTO category(category_id,tenant_id,parent_category_id,code,name,status) VALUES (?,?,?,?,?,?)",
+                id,tenant,parent,code,name,status);
+    }
+
+    private static void b02Product(java.sql.Connection c,UUID tenant,UUID id,UUID category,String sku,String name,String status,
+            java.time.OffsetDateTime created,java.time.OffsetDateTime updated) throws Exception {
+        r1Sql(c,"""
+                INSERT INTO product(product_id,tenant_id,category_id,sku,name,status,structure_type,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,'SIMPLE',?,?)
+                """,id,tenant,category,sku,name,status,created,updated);
+    }
+
+    private static List<UUID> b02Ids(String token,String url,Map<String,?> params) {
+        return given().auth().oauth2(token).queryParams(params).get(url).then().statusCode(200).extract()
+                .jsonPath().<String>getList("items.productId").stream().map(UUID::fromString).toList();
+    }
+
+    @Test
+    void b02SimpleSearchServedOpenApiMatchesApprovedContract() throws Exception {
+        String raw = given().accept("application/json").get("/q/openapi").then().statusCode(200).extract().asString();
+        var output = java.nio.file.Path.of(System.getProperty("b02.openapi.evidence", "target/b02-openapi")).toAbsolutePath();
+        java.nio.file.Files.createDirectories(output);
+        java.nio.file.Files.writeString(output.resolve("simple-search-served.json"),raw,
+                java.nio.file.StandardOpenOption.CREATE_NEW);
+        var spec = new ObjectMapper().readTree(raw);
+        var op = spec.path("paths").path("/api/v1/tenants/{tenantId}/products/simple-search").path("get");
+        var errors = new java.util.ArrayList<String>();
+        b02Check(errors,op.isObject(),"GET simple-search");
+        var security = spec.path("components").path("securitySchemes").path("bearerAuth");
+        b02Check(errors,"http".equals(security.path("type").asText())
+                && "bearer".equalsIgnoreCase(security.path("scheme").asText())
+                && java.util.stream.StreamSupport.stream(op.path("security").spliterator(),false)
+                    .anyMatch(s -> s.has("bearerAuth")),"HTTP Bearer security");
+        var params = new java.util.TreeMap<String,com.fasterxml.jackson.databind.JsonNode>();
+        for (var p : op.path("parameters")) {
+            var resolved=b02Resolve(spec,p);
+            b02Check(errors,params.put(resolved.path("name").asText(),resolved)==null,"Duplicate parameter");
+        }
+        b02Check(errors,params.keySet().equals(java.util.Set.of("tenantId","q","categoryId","brand","status",
+                "createdFrom","createdBefore","updatedFrom","updatedBefore","sort","direction","offset","limit")),
+                "Parameter names: "+params.keySet());
+        for (var entry : params.entrySet()) {
+            boolean path=entry.getKey().equals("tenantId");
+            b02Check(errors,(path?"path":"query").equals(entry.getValue().path("in").asText())
+                    && path==entry.getValue().path("required").asBoolean(),"Location/required "+entry.getKey());
+        }
+        var schemas = new java.util.HashMap<String,com.fasterxml.jackson.databind.JsonNode>();
+        params.forEach((name,parameter)->schemas.put(name,b02Resolve(spec,parameter.path("schema"))));
+        for (String name : List.of("tenantId","categoryId")) {
+            b02Check(errors,"uuid".equals(schemas.getOrDefault(name,com.fasterxml.jackson.databind.node.MissingNode.getInstance()).path("format").asText()),"UUID "+name);
+        }
+        for (String name : List.of("createdFrom","createdBefore","updatedFrom","updatedBefore")) {
+            b02Check(errors,"date-time".equals(schemas.getOrDefault(name,com.fasterxml.jackson.databind.node.MissingNode.getInstance()).path("format").asText()),"Date-time "+name);
+        }
+        for (String name : List.of("q","brand","status","sort","direction")) {
+            b02Check(errors,"string".equals(schemas.getOrDefault(name,com.fasterxml.jackson.databind.node.MissingNode.getInstance()).path("type").asText()),"String "+name);
+        }
+        // Character count after Unicode normalization and date intersection are verified over HTTP.
+        b02SchemaValues(errors,schemas.getOrDefault("status",com.fasterxml.jackson.databind.node.MissingNode.getInstance()),"status",null,
+                java.util.Set.of("DRAFT","PENDING_RECEIPT","ACTIVE","INACTIVE","ARCHIVED"));
+        b02SchemaValues(errors,schemas.getOrDefault("sort",com.fasterxml.jackson.databind.node.MissingNode.getInstance()),"sort","name",
+                java.util.Set.of("sku","name","category","updatedAt"));
+        b02SchemaValues(errors,schemas.getOrDefault("direction",com.fasterxml.jackson.databind.node.MissingNode.getInstance()),"direction","asc",java.util.Set.of("asc","desc"));
+        b02SchemaValues(errors,schemas.getOrDefault("limit",com.fasterxml.jackson.databind.node.MissingNode.getInstance()),"limit","20",java.util.Set.of("20","50","100"));
+        for (String name : List.of("offset","limit")) {
+            b02Check(errors,"integer".equals(schemas.getOrDefault(name,com.fasterxml.jackson.databind.node.MissingNode.getInstance()).path("type").asText()),"Integer "+name);
+        }
+        var offset=schemas.getOrDefault("offset",com.fasterxml.jackson.databind.node.MissingNode.getInstance());
+        b02Check(errors,offset.path("default").isIntegralNumber() && offset.path("default").intValue()==0
+                && offset.path("minimum").isNumber() && offset.path("minimum").intValue()==0,"Offset default/minimum");
+        var responses=op.path("responses");
+        b02Check(errors,b02Fields(responses).equals(java.util.Set.of("200","400","401","404","500","503")),"Responses");
+        for (String status : List.of("400","401","404","500","503")) {
+            var problem=b02Resolve(spec,b02Resolve(spec,responses.path(status)).path("content")
+                    .path("application/problem+json").path("schema"));
+            b02Check(errors,b02Fields(problem.path("properties")).containsAll(java.util.Set.of("status","title","detail")),
+                    "Problem Details "+status);
+        }
+        var page=b02Resolve(spec,b02Resolve(spec,responses.path("200")).path("content").path("application/json").path("schema"))
+                .path("properties");
+        b02Check(errors,b02Fields(page).equals(java.util.Set.of("items","offset","limit","hasNext")),"Page fields");
+        var item=b02Resolve(spec,b02Resolve(spec,page.path("items")).path("items")).path("properties");
+        b02Check(errors,b02Fields(item).equals(java.util.Set.of("productId","sku","name","brand","status","categoryId",
+                "categoryName","secondaryCategoryIds","createdAt","updatedAt","version")),"Item projection");
+        b02Check(errors,"boolean".equals(b02Resolve(spec,page.path("hasNext")).path("type").asText())
+                && "array".equals(b02Resolve(spec,page.path("items")).path("type").asText()),"Page types");
+        for (String name : List.of("productId","categoryId","createdAt","updatedAt")) {
+            String format=name.endsWith("Id")?"uuid":"date-time";
+            b02Check(errors,format.equals(b02Resolve(spec,item.path(name)).path("format").asText()),"Item format "+name);
+        }
+        java.nio.file.Files.writeString(output.resolve("simple-search-comparison.json"),
+                new ObjectMapper().writeValueAsString(Map.of("pass",errors.isEmpty(),"discrepancies",errors)),
+                java.nio.file.StandardOpenOption.CREATE_NEW);
+        assertEquals(List.of(),errors,"OpenAPI served against the approved contract");
+    }
+
+    private static java.util.Set<String> b02Fields(com.fasterxml.jackson.databind.JsonNode schema) {
+        var names=new java.util.TreeSet<String>();
+        schema.fieldNames().forEachRemaining(names::add);
+        return names;
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode b02Resolve(com.fasterxml.jackson.databind.JsonNode root,
+            com.fasterxml.jackson.databind.JsonNode node) {
+        var seen=new java.util.HashSet<String>();
+        while (node.has("$ref")) {
+            String ref=node.path("$ref").asText();
+            assertTrue(ref.startsWith("#/") && seen.add(ref),"OpenAPI local reference must resolve without cycling");
+            node=root.at(ref.substring(1));
+            assertFalse(node.isMissingNode(),"Unresolved OpenAPI reference");
+        }
+        return node;
+    }
+
+    private static void b02Check(List<String> problems,boolean value,String criterion) {
+        if (!value) problems.add(criterion);
+    }
+
+    private static void b02SchemaValues(List<String> errors,com.fasterxml.jackson.databind.JsonNode schema,
+            String field,String defaultValue,java.util.Set<String> values) {
+        var actual=new java.util.HashSet<String>();
+        schema.path("enum").forEach(n -> actual.add(n.asText()));
+        b02Check(errors,actual.equals(values),"Enum "+field);
+        if (defaultValue!=null) b02Check(errors,defaultValue.equals(schema.path("default").asText()),"Default "+field);
+        if (field.equals("limit")) b02Check(errors,schema.path("default").isIntegralNumber()
+                && java.util.stream.StreamSupport.stream(schema.path("enum").spliterator(),false)
+                    .allMatch(com.fasterxml.jackson.databind.JsonNode::isIntegralNumber),"Limit enum/default are integers");
+    }
+
+    @Inject com.commercecore.diaz.identity.application.port.LocalAccountStore b02Accounts;
+
+    @Test
+    void b02ProvisioningContendsOnTheUncommittedIdentityInsert() throws Exception {
+        var actor = new com.commercecore.diaz.identity.domain.ActorId(issuer,"b02-provision-"+UUID.randomUUID());
+        var winnerPid = new java.util.concurrent.CompletableFuture<Integer>();
+        var waiterPid = new java.util.concurrent.CompletableFuture<Integer>();
+        var release = new java.util.concurrent.CountDownLatch(1);
+        assertEquals(0,sqlCount("SELECT count(*) FROM user_account WHERE oidc_issuer=? AND oidc_subject=?",
+                actor.issuer(),actor.subject()));
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var winner = workers.submit(() -> io.quarkus.narayana.jta.QuarkusTransaction.requiringNew().call(() -> {
+                int pid = b02ProvisionBackend();
+                UUID id = b02Accounts.findOrCreate(actor);
+                winnerPid.complete(pid);
+                if (!release.await(12,TimeUnit.SECONDS)) throw new AssertionError("Winner was never released");
+                return id;
+            }));
+            try {
+                int blocker = winnerPid.get(8,TimeUnit.SECONDS);
+                var contender = workers.submit(() -> io.quarkus.narayana.jta.QuarkusTransaction.requiringNew().call(() -> {
+                    waiterPid.complete(b02ProvisionBackend());
+                    return b02Accounts.findOrCreate(actor);
+                }));
+                int waiter = waiterPid.get(8,TimeUnit.SECONDS);
+                assertNotEquals(blocker,waiter);
+                long until = System.nanoTime()+java.time.Duration.ofSeconds(5).toNanos();
+                boolean observed = false;
+                while (System.nanoTime()<until && !contender.isDone()) {
+                    observed = sqlCount("""
+                            SELECT count(*) FROM pg_stat_activity a JOIN pg_locks l USING(pid)
+                            WHERE a.pid=? AND ?=ANY(pg_blocking_pids(a.pid))
+                            AND NOT l.granted AND l.locktype='transactionid'
+                            AND a.query LIKE '%INSERT INTO user_account%'
+                            AND a.query LIKE '%ON CONFLICT%'
+                            """,waiter,blocker)==1;
+                    if (observed) break;
+                    TimeUnit.MILLISECONDS.sleep(20);
+                }
+                assertTrue(observed,"Contender must wait on the winner's actual account INSERT");
+                assertEquals(0,sqlCount("SELECT count(*) FROM user_account WHERE oidc_issuer=? AND oidc_subject=?",
+                        actor.issuer(),actor.subject()),"Winner's insert still uncommitted during observation");
+                release.countDown();
+                UUID account = winner.get(12,TimeUnit.SECONDS);
+                assertEquals(account,contender.get(12,TimeUnit.SECONDS));
+                assertEquals(account,io.quarkus.narayana.jta.QuarkusTransaction.requiringNew().call(() -> b02Accounts.findOrCreate(actor)));
+                assertEquals(1,sqlCount("SELECT count(*) FROM user_account WHERE oidc_issuer=? AND oidc_subject=?",
+                        actor.issuer(),actor.subject()));
+                assertEquals(0,sqlCount("SELECT count(*) FROM tenant_membership WHERE user_id=?",account));
+                assertEquals(0,sqlCount("""
+                        SELECT count(*) FROM membership_role mr JOIN tenant_membership tm USING(tenant_id,membership_id)
+                        WHERE tm.user_id=?
+                        """,account));
+            } finally {
+                release.countDown();
+            }
+        } finally {
+            try (var c=fixtures.open()) {
+                r1Sql(c,"DELETE FROM user_account WHERE oidc_issuer=? AND oidc_subject=?",actor.issuer(),actor.subject());
+            }
+        }
+    }
+
+    private int b02ProvisionBackend() throws Exception {
+        try (var c=r1DataSource.getConnection();var statement=c.createStatement()) {
+            statement.execute("SET LOCAL statement_timeout='8s'");
+            try (var rows=statement.executeQuery("SELECT pg_backend_pid()")) {
+                assertTrue(rows.next());
+                return rows.getInt(1);
+            }
+        }
     }
 }
